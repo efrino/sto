@@ -1,0 +1,169 @@
+# Rilis STO saat tag vX.Y.Z di-push, contoh:
+#   git tag -a v1.2.0 -m "- Admin login dengan PIN" && git push origin v1.2.0
+#
+# - versionName = nama tag tanpa "v" (1.2.0)
+# - versionCode = MAJOR*10000 + MINOR*100 + PATCH (1.2.0 -> 10200), sama dengan MIMS.
+#                 MINOR dan PATCH maksimal 99.
+# - `version:` di pubspec.yaml harus sama dengan tag (lihat docs/RILIS.md).
+# - Catatan rilis = pesan annotated tag, atau commit feat:/fix: sejak tag sebelumnya.
+# - Hasil: GitHub Release berisi APK, .apkx (APK ber-XOR) dan version.json (update WAJIB).
+#
+# Server update (192.168.10.67) hanya ada di LAN pabrik. Setelah workflow hijau, unggah
+# dari PC kantor:  .\scripts\publish-release.ps1 -Tag v1.2.0
+#
+# Secrets (Settings -> Secrets and variables -> Actions):
+#   ANDROID_KEYSTORE_BASE64   isi berkas .jks dalam base64
+#   ANDROID_KEYSTORE_PASSWORD storePassword
+#   ANDROID_KEY_PASSWORD      keyPassword (kosongkan bila sama dengan storePassword)
+#   ANDROID_KEY_ALIAS         keyAlias
+
+name: Release APK
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  BASE_URL: http://192.168.10.67/majsf_rest_api/upload/apk/sto
+  XOR_KEY: '90'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      exists: ${{ steps.check.outputs.exists }}
+    steps:
+      - name: Cek release sudah ada
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Release bisa sudah dibuat scripts/release.ps1.
+          if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME sudah ada, rilis dilewati."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  release:
+    needs: check
+    if: needs.check.outputs.exists != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Tentukan versi
+        id: ver
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          NAME="${TAG#v}"
+          if ! echo "$NAME" | grep -Eq '^[0-9]+\.[0-9]{1,2}\.[0-9]{1,2}$'; then
+            echo "::error::Tag harus berformat vX.Y.Z (Y dan Z maksimal 99), dapat: $TAG"; exit 1
+          fi
+          IFS=. read -r MA MI PA <<< "$NAME"
+          CODE=$(( 10#$MA * 10000 + 10#$MI * 100 + 10#$PA ))
+          PUBSPEC=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | tr -d '[:space:]')
+          if [ "$PUBSPEC" != "$NAME+$CODE" ]; then
+            echo "::error::pubspec.yaml berisi $PUBSPEC, tag $TAG membutuhkan $NAME+$CODE"; exit 1
+          fi
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "file=sto-$NAME-$CODE.apk" >> "$GITHUB_OUTPUT"
+
+          # actions/checkout mengganti tag jadi ringan, jadi objek tag diambil ulang.
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG" >/dev/null 2>&1 || true
+          NOTES=""
+          if [ "$(git cat-file -t "$TAG")" = "tag" ]; then
+            NOTES=$(git tag -l --format='%(contents)' "$TAG" | sed '/^-----BEGIN/,$d' | sed -e 's/[[:space:]]*$//' | sed -e '/./,$!d')
+          fi
+          if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
+            PREV=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
+            RANGE=${PREV:+$PREV..}$TAG
+            NOTES=$(git log --no-merges --format='%s' "$RANGE" \
+              | { grep -Ei '^(feat|fix)(\([^)]*\))?!?:' || true; } \
+              | sed -E 's/^[a-zA-Z]+(\([^)]*\))?!?:[[:space:]]*//' \
+              | awk 'NR <= 10 { print "- " toupper(substr($0,1,1)) substr($0,2) }')
+          fi
+          [ -z "$NOTES" ] && NOTES="Perbaikan dan peningkatan stabilitas aplikasi."
+          { echo "notes<<__END__"; echo "$NOTES"; echo "__END__"; } >> "$GITHUB_OUTPUT"
+          echo "Versi $NAME (build $CODE)"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.38.1'
+          cache: true
+
+      - name: Siapkan keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo "::error::Secret ANDROID_KEYSTORE_BASE64 belum diisi"; exit 1; fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          {
+            printf 'storePassword=%s\n' "$STORE_PASSWORD"
+            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+            printf 'keyAlias=%s\n' "$KEY_ALIAS"
+            printf 'storeFile=%s\n' "$RUNNER_TEMP/release.jks"
+          } > android/key.properties
+
+      - run: flutter pub get --enforce-lockfile
+
+      - name: Test
+        run: flutter test --exclude-tags golden
+
+      - name: Build APK, .apkx & version.json
+        env:
+          NOTES: ${{ steps.ver.outputs.notes }}
+        run: |
+          FILE="${{ steps.ver.outputs.file }}"
+          flutter build apk --release \
+            --build-name=${{ steps.ver.outputs.name }} \
+            --build-number=${{ steps.ver.outputs.code }}
+          cp build/app/outputs/flutter-apk/app-release.apk "$FILE"
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          CERT=$("$APKSIGNER" verify --print-certs "$FILE")
+          if echo "$CERT" | grep -q 'Android Debug'; then
+            echo "::error::APK ditandatangani debug key"; exit 1
+          fi
+          python3 -c "import sys; k=int(sys.argv[3]); t=bytes(b ^ k for b in range(256)); open(sys.argv[2],'wb').write(open(sys.argv[1],'rb').read().translate(t))" \
+            "$FILE" "${FILE}x" "$XOR_KEY"
+          SHA=$(sha256sum "$FILE" | cut -d' ' -f1); SIZE=$(stat -c %s "$FILE")
+          jq -n --argjson code "${{ steps.ver.outputs.code }}" --arg name "${{ steps.ver.outputs.name }}" \
+                --arg url "$BASE_URL/${FILE}x" --argjson size "$SIZE" --arg sha "$SHA" --argjson key "$XOR_KEY" \
+                --arg notes "$NOTES" --arg at "$(TZ=Asia/Jakarta date '+%Y-%m-%d %H:%M:%S')" --arg tag "$GITHUB_REF_NAME" \
+            '{version_code:$code, version_name:$name, min_version_code:$code, apk_url:$url, apk_size:$size,
+              apk_sha256:$sha, apk_encoding:"xor", apk_xor_key:$key, release_notes:$notes, released_at:$at, tag:$tag}' \
+            > version.json
+          cat version.json
+
+      - name: Buat GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ steps.ver.outputs.notes }}
+        run: |
+          FILE="${{ steps.ver.outputs.file }}"
+          gh release create "$GITHUB_REF_NAME" "$FILE" "${FILE}x" version.json \
+            --title "STO ${{ steps.ver.outputs.name }} (build ${{ steps.ver.outputs.code }})" \
+            --notes "$NOTES"
+
+      - name: Bersihkan keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks" android/key.properties

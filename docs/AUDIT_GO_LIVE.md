@@ -25,8 +25,8 @@ dimaksudkan untuknya.
 
 | Keadaan | |
 |---|---|
-| Sudah dikerjakan | NIK admin tidak lagi tampil di layar operator (chat, pembatalan Tag OK). Ini menutup jalur bocor yang paling mudah, **bukan** kerentanannya. |
-| Perlu keputusan | Pilih salah satu: (a) PIN 4–6 digit untuk akun admin saja, diperiksa server; (b) token sesi dari `login`, wajib di tiap permintaan admin. Keduanya perubahan server + aplikasi. **Rekomendasi: (a)** — kecil, cukup untuk akun yang berbahaya, operator tidak terganggu. |
+| **Dikerjakan 12 Sep** | **PIN admin + token sesi** di server 67 (blok 19) dan aplikasi. Admin menyetel PIN 4–8 digit lewat Setting > PIN Admin (bcrypt di `users.pin_hash`). Sesudahnya: `login` wajib PIN → server menerbitkan token 12 jam → setiap endpoint admin wajib membawanya (`Authorization: Bearer`). Penyegaran sesi berkala memperpanjang token, jadi PIN hanya diketik saat login. Admin yang belum ber-PIN tetap bisa masuk (masa peralihan) dan diingatkan. Operator tidak tersentuh. Diuji 13 langkah dengan akun admin uji, lalu dibersihkan. |
+| **Masih perlu** | (1) sto-v2 harus memasang tambalan yang sama — **sampai itu terjadi, PIN tidak ditegakkan lewat HTTPS**, karena sto-v2 mengabaikan `pin` dan tidak memeriksa token. Skripnya siap: `/root/patch_pin_admin.py`. (2) **Web admin** yang memanggil `cancel-approve` dll. harus ikut mengirim token setelah sto-v2 diperbarui - kalau tidak, ia berhenti bekerja begitu adminnya menyetel PIN. (3) Setiap admin menyetel PIN-nya lewat aplikasi. |
 
 ### K1b. Tiga NIK admin tertanam di kode aplikasi — DIBUANG
 

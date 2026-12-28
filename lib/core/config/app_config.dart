@@ -18,7 +18,10 @@ class AppConfig {
     // Sejak 8 September 2026 alamatnya pindah ke /sto-v2. Deployment lama
     // (/sto) masih hidup tapi menjalankan kode yang lebih tua - tanpa izin
     // cetak pada event, dan tanpa klaim perangkat.
-    'Internet (HTTPS)': 'https://mspin.newarmada.biz/sto-v2/public/api',
+    //
+    // Tanpa '/public': sejak Desember 2026 server menganggap '/public' bagian
+    // dari nama route dan menjawab 404 "Can't find a route".
+    'Internet (HTTPS)': 'https://mspin.newarmada.biz/sto-v2/api',
     'Jaringan pabrik (HTTP)': 'http://192.168.10.67/majsf_rest_api/api',
   };
 

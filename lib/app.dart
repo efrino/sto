@@ -5,6 +5,7 @@ import 'core/config/app_config.dart';
 import 'core/di/dependencies.dart';
 import 'core/navigation/app_navigator.dart';
 import 'core/theme/app_theme.dart';
+import 'core/widgets/update_gate.dart';
 import 'features/auth/login_page.dart';
 import 'features/home/home_page.dart';
 import 'features/prepare/prepare_page.dart';
@@ -16,6 +17,7 @@ import 'features/tagok/tag_ok_page.dart';
 import 'features/scan/scan_count_page.dart';
 import 'features/search/part_search_page.dart';
 import 'features/settings/admin_devices_page.dart';
+import 'features/settings/pin_admin_page.dart';
 import 'features/settings/admin_events_page.dart';
 import 'features/settings/admin_users_page.dart';
 import 'features/settings/printer_setup_page.dart';
@@ -56,6 +58,7 @@ class AppRoutes {
   static const adminEvents = '/settings/events';
   static const adminUsers = '/settings/users';
   static const adminDevices = '/settings/devices';
+  static const pinAdmin = '/settings/pin-admin';
 }
 
 class StoPrepApp extends StatelessWidget {
@@ -126,6 +129,7 @@ class StoPrepApp extends StatelessWidget {
         title: AppConfig.appName,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.light,
+        builder: (_, child) => UpdateGate(child: child!),
         initialRoute: AppRoutes.splash,
         routes: {
           AppRoutes.splash: (_) => const SplashPage(),
@@ -148,6 +152,7 @@ class StoPrepApp extends StatelessWidget {
           AppRoutes.adminEvents: (_) => const AdminEventsPage(),
           AppRoutes.adminUsers: (_) => const AdminUsersPage(),
           AppRoutes.adminDevices: (_) => const AdminDevicesPage(),
+          AppRoutes.pinAdmin: (_) => const PinAdminPage(),
         },
       ),
     );

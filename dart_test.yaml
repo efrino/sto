@@ -1,0 +1,4 @@
+# Golden dibuat di Windows; perbedaan render huruf di Linux bisa menggagalkannya,
+# jadi GitHub Actions melewatinya (--exclude-tags golden). Di PC tetap jalan.
+tags:
+  golden:

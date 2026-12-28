@@ -2,7 +2,6 @@ import '../local/tag_dao.dart';
 import '../models/app_user.dart';
 import '../models/print_batch.dart';
 import '../models/pengajuan_batal.dart';
-import '../models/print_entry.dart';
 import '../models/sto_tag.dart';
 import '../remote/api_client.dart';
 import '../remote/api_gateway.dart';
@@ -34,20 +33,41 @@ class CancelRepository {
   final CountRepository countRepository;
   final ApiGateway api;
 
-  /// Diisi bila antrean terpaksa dibaca dari catatan perangkat ini.
+  /// Diisi bila antrean tidak bisa dibaca dari server.
   String? peringatanAntrean;
 
   static const String externalBatchId = 'EXTERNAL';
 
-  /// Mencari tag untuk dibatalkan. Bila tidak ada di perangkat ini, detailnya
-  /// diambil dari server dan dicatat lokal dengan status SUDAH CETAK.
+  /// Mencari tag untuk dibatalkan. Keadaannya SELALU dari server.
+  ///
+  /// [CountRepository.lookup] melempar bila server tidak terjangkau, jadi
+  /// tidak ada jalan masuk bagi keadaan basi: pengajuan yang ditolak admin
+  /// dari web dulu tetap tampak "diajukan" di HP, dan operator tidak bisa
+  /// mengajukannya lagi maupun memindainya.
+  ///
+  /// Baris lokal tetap dipastikan ada - bukan sebagai sumber tampilan, tapi
+  /// karena pengajuan yang dibuat saat jaringan mati perlu tempat mengantre.
+  /// Status barisnya ditimpa dari jawaban server sebelum dikembalikan.
   Future<StoTag?> resolve(String tagNo) async {
-    final lokal = await tagDao.findByTagNo(tagNo);
-    if (lokal != null) return lokal;
-
     final detail = await countRepository.lookup(tagNo);
     if (detail == null) return null;
-    return _simpanTagLuar(detail);
+
+    final lokal = await tagDao.findByTagNo(tagNo);
+    if (lokal == null) return _simpanTagLuar(detail);
+
+    // Baris yang masih mengantre di outbox TIDAK ditimpa: keadaannya memang
+    // belum sampai ke server, jadi jawaban server belum memuatnya.
+    if (lokal.syncStatus != SyncStatus.synced) return lokal;
+
+    final status = detail.status;
+    if (status == null || status == lokal.status) return lokal;
+
+    final disamakan = lokal.copyWith(
+      status: status,
+      cancelReason: status == TagStatus.printed ? '' : lokal.cancelReason,
+    );
+    await tagDao.timpaDariServer(disamakan);
+    return disamakan;
   }
 
   Future<StoTag> _simpanTagLuar(ScannedTag detail) async {
@@ -189,13 +209,31 @@ class CancelRepository {
     peringatanAntrean = null;
 
     if (admin == null || !admin.isAdmin) {
-      // Bukan admin: hanya pengajuan yang dibuat dari perangkat ini, tanpa
-      // keterangan cetak/hitung yang memang hanya dilihat pemutus.
-      final lokal = await tagRepository.pendingCancelRequests();
-      return [
-        for (final tag in lokal)
-          PengajuanBatal(tag: tag, keadaanCetak: PrintState.printed),
-      ];
+      // Bukan admin: `cancel-requests` khusus admin, jadi antreannya dibaca
+      // dari `print-history` milik NIK ini - tetap dari server, bukan dari
+      // catatan perangkat yang hanya memuat pengajuan yang lahir di situ.
+      // Itulah yang dulu membuat daftar terlihat kosong padahal di server
+      // ada belasan.
+      try {
+        final riwayat = await api.fetchPrintHistory(nik: admin?.nik ?? '');
+        return [
+          for (final baris in riwayat.entries)
+            if (baris.cancelDiajukan)
+              PengajuanBatal(
+                tag: baris.toTag().copyWith(
+                      status: TagStatus.pendingCancel,
+                      cancelReason: baris.cancelReason,
+                      cancelRequestedBy: baris.cancelRequestedBy,
+                      cancelRequestedAt: baris.cancelRequestedAt,
+                    ),
+                keadaanCetak: baris.state,
+                dicetakPada: baris.printedAt,
+              ),
+        ];
+      } on ApiException catch (e) {
+        peringatanAntrean = 'Antrean tidak bisa dibaca - server: $e';
+        return const [];
+      }
     }
 
     try {

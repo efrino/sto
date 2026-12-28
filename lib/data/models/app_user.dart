@@ -61,6 +61,8 @@ class AppUser {
     this.permissions = AppPermission.values,
     this.active = true,
     this.token,
+    this.berPin = false,
+    this.pinHarusGanti = false,
   });
 
   final String nik;
@@ -84,6 +86,13 @@ class AppUser {
 
   final bool active;
   final String? token;
+
+  /// Akun admin ini sudah punya PIN (selalu false untuk operator).
+  final bool berPin;
+
+  /// PIN-nya pemberian admin lain dan belum diganti pemiliknya - wajib
+  /// diganti sebelum boleh memakai aplikasi.
+  final bool pinHarusGanti;
 
   /// Alias tim (A / B) mengikuti penamaan pada model backend STO.
   String get tim => team;
@@ -182,6 +191,8 @@ class AppUser {
     List<AppPermission>? permissions,
     bool? active,
     String? token,
+    bool? berPin,
+    bool? pinHarusGanti,
   }) {
     return AppUser(
       nik: nik ?? this.nik,
@@ -194,6 +205,8 @@ class AppUser {
       permissions: permissions ?? this.permissions,
       active: active ?? this.active,
       token: token ?? this.token,
+      berPin: berPin ?? this.berPin,
+      pinHarusGanti: pinHarusGanti ?? this.pinHarusGanti,
     );
   }
 

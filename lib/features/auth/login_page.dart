@@ -6,6 +6,7 @@ import '../../app.dart';
 import '../../core/config/app_config.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/app_feedback.dart';
+import '../../core/widgets/app_version_text.dart';
 import '../../state/device_provider.dart';
 import '../../state/session_provider.dart';
 
@@ -23,6 +24,23 @@ class _LoginPageState extends State<LoginPage> {
   final _nikController = TextEditingController();
   final _nikFocus = FocusNode();
 
+  /// Kolom PIN - hanya tampil setelah server menjawab "masukkan PIN".
+  ///
+  /// Operator biasa tidak pernah melihatnya: server tidak pernah meminta PIN
+  /// dari mereka. Yang melihatnya hanya admin yang sudah menyetel PIN, dan
+  /// itu pun baru setelah NIK-nya dikenali.
+  final _pinController = TextEditingController();
+  final _pinFocus = FocusNode();
+  bool _mintaPin = false;
+
+  /// NIK yang membuat server meminta PIN. Kolom PIN hanya berlaku untuk NIK
+  /// ini: begitu operator mengganti NIK di kolom atas (mis. admin sempat
+  /// mengetik NIK-nya lalu operator ingin masuk dengan NIK sendiri), kolom
+  /// PIN ditutup dan dikosongkan. Dulu kolomnya tertinggal terbuka, dan
+  /// validasinya menuntut PIN untuk NIK operator yang tidak punya PIN -
+  /// operator tidak bisa masuk sama sekali tanpa menutup aplikasi.
+  String _nikDenganPin = '';
+
   @override
   void initState() {
     super.initState();
@@ -31,12 +49,26 @@ class _LoginPageState extends State<LoginPage> {
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => context.read<DeviceProvider>().load(),
     );
+    _nikController.addListener(_nikBerubah);
+  }
+
+  void _nikBerubah() {
+    if (!_mintaPin) return;
+    if (_nikController.text.trim().toUpperCase() == _nikDenganPin) return;
+    setState(() {
+      _mintaPin = false;
+      _nikDenganPin = '';
+    });
+    _pinController.clear();
   }
 
   @override
   void dispose() {
+    _nikController.removeListener(_nikBerubah);
     _nikController.dispose();
     _nikFocus.dispose();
+    _pinController.dispose();
+    _pinFocus.dispose();
     super.dispose();
   }
 
@@ -45,10 +77,36 @@ class _LoginPageState extends State<LoginPage> {
     FocusScope.of(context).unfocus();
 
     final session = context.read<SessionProvider>();
-    final ok = await session.login(_nikController.text.trim());
+    final ok = await session.login(
+      _nikController.text.trim(),
+      password: _mintaPin ? _pinController.text.trim() : null,
+    );
     if (!mounted) return;
 
+    if (!ok && session.pinDiperlukan) {
+      // Langkah kedua, bukan kegagalan: buka kolom PIN dan arahkan fokus ke
+      // sana. NIK-nya sudah benar - yang kurang tinggal PIN.
+      setState(() {
+        _mintaPin = true;
+        _nikDenganPin = _nikController.text.trim().toUpperCase();
+      });
+      _pinController.clear();
+      _pinFocus.requestFocus();
+      return;
+    }
+
     if (ok) {
+      // PIN pemberian admin lain: wajib diganti SEBELUM masuk. Layar ganti
+      // PIN dibuka menggantikan login, dan ia sendiri yang mengantar ke
+      // beranda setelah PIN baru tersimpan.
+      if (session.pinHarusGanti) {
+        Navigator.pushReplacementNamed(
+          context,
+          AppRoutes.pinAdmin,
+          arguments: 'wajib',
+        );
+        return;
+      }
       // Perpindahan perangkat diberitahukan, tidak didiamkan: NIK ini kini
       // tidak bisa dipakai lagi di perangkat sebelumnya, dan operator perlu
       // tahu itu sebelum rekannya mencarinya di handheld yang lama.
@@ -189,6 +247,38 @@ class _LoginPageState extends State<LoginPage> {
                   },
                   onFieldSubmitted: (_) => _submit(),
                 ),
+                if (_mintaPin) ...[
+                  const SizedBox(height: 14),
+                  TextFormField(
+                    controller: _pinController,
+                    focusNode: _pinFocus,
+                    obscureText: true,
+                    keyboardType: TextInputType.number,
+                    textInputAction: TextInputAction.done,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(8),
+                    ],
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 6,
+                    ),
+                    decoration: const InputDecoration(
+                      labelText: 'PIN admin',
+                      prefixIcon: Icon(Icons.pin_outlined),
+                    ),
+                    validator: (value) {
+                      if (!_mintaPin) return null;
+                      final v = value?.trim() ?? '';
+                      if (v.length < 4) return 'PIN minimal 4 digit';
+                      return null;
+                    },
+                    onFieldSubmitted: (_) => _submit(),
+                  ),
+                ],
                 const SizedBox(height: 26),
                 ElevatedButton.icon(
                   onPressed: session.isBusy ? null : _submit,
@@ -228,11 +318,14 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   const SizedBox(height: 10),
                 ],
-                const Center(
-                  child: Text(
-                    '${AppConfig.companyName}\n${AppConfig.plantName} - ${AppConfig.departement}',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
+                Center(
+                  child: AppVersionText(
+                    builder: (versi) => [
+                      AppConfig.companyName,
+                      '${AppConfig.plantName} - ${AppConfig.departement}',
+                      if (versi.isNotEmpty) versi,
+                    ].join('\n'),
+                    style: const TextStyle(
                       fontSize: 11,
                       height: 1.5,
                       color: AppColors.textMuted,

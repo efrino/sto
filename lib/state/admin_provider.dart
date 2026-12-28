@@ -230,9 +230,18 @@ class AdminProvider extends ChangeNotifier {
   }
 
   // ------------------------------------------------------------------ user
-  Future<bool> saveUser(AppUser user, {String? previousNik}) async {
+  Future<bool> saveUser(
+    AppUser user, {
+    String? previousNik,
+    String? pinAwal,
+  }) async {
     try {
-      await _repo.saveUser(user, previousNik: previousNik, admin: _admin);
+      await _repo.saveUser(
+        user,
+        previousNik: previousNik,
+        admin: _admin,
+        pinAwal: pinAwal,
+      );
       _message = 'User ${user.nik} disimpan.';
       await load();
       return true;

@@ -38,6 +38,19 @@ class ApiEndpoints {
   /// sedang dipakai, tanpa perlu admin login di sana.
   static const String deviceClaim = '/sto/device-claim';
 
+  /// Nama perangkat dari ANDROID_ID, tanpa NIK - dipanggil sebelum login.
+  static const String deviceLookup = '/sto/device-lookup';
+
+  /// Menyetel/mengganti PIN akun admin. Butuh PIN lama atau token sesi.
+  static const String pinSet = '/sto/pin-set';
+
+  /// Memeriksa token sesi admin tanpa menyentuhnya (tidak diperpanjang,
+  /// tidak diganti). Denyut 15 detik untuk admin.
+  static const String tokenCheck = '/sto/token-check';
+
+  /// Mencabut token sesi admin di server.
+  static const String logout = '/sto/logout';
+
   // ------------------------------------------------------------------ event
   static const String eventList = '/sto/event-list';
   static const String eventDetail = '/sto/event-detail';

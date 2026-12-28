@@ -37,7 +37,7 @@ class _AdminUsersPageState extends State<AdminUsersPage> {
   Future<void> _openForm({AppUser? user}) async {
     final admin = context.read<AdminProvider>();
 
-    final hasil = await showModalBottomSheet<AppUser>(
+    final hasil = await showModalBottomSheet<_HasilForm>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
@@ -52,7 +52,11 @@ class _AdminUsersPageState extends State<AdminUsersPage> {
     );
     if (hasil == null || !mounted) return;
 
-    await admin.saveUser(hasil, previousNik: user?.nik);
+    await admin.saveUser(
+      hasil.user,
+      previousNik: user?.nik,
+      pinAwal: hasil.pinAwal,
+    );
     if (!mounted) return;
 
     // Bila yang disunting adalah akun yang sedang dipakai di perangkat ini,
@@ -60,7 +64,7 @@ class _AdminUsersPageState extends State<AdminUsersPage> {
     // bukan menunggu login berikutnya.
     final aktif = context.read<SessionProvider>().user;
     if (aktif != null &&
-        (aktif.nik == hasil.nik || aktif.nik == (user?.nik ?? ''))) {
+        (aktif.nik == hasil.user.nik || aktif.nik == (user?.nik ?? ''))) {
       await context.read<SessionProvider>().refresh();
       if (!mounted) return;
     }
@@ -188,6 +192,17 @@ class _AdminUsersPageState extends State<AdminUsersPage> {
   }
 }
 
+/// Isi formulir user beserta PIN awal (hanya untuk akun admin).
+///
+/// PIN-nya sengaja TIDAK ditaruh di [AppUser]: model itu disimpan ke database
+/// perangkat dan dikirim bolak-balik, sedangkan PIN hanya boleh lewat sekali
+/// - dari formulir ke server - lalu dilupakan.
+class _HasilForm {
+  const _HasilForm(this.user, {this.pinAwal});
+  final AppUser user;
+  final String? pinAwal;
+}
+
 class _UserTile extends StatelessWidget {
   const _UserTile({
     required this.user,
@@ -270,6 +285,31 @@ class _UserTile extends StatelessWidget {
                       ),
                     ],
                   ),
+                  // Admin yang belum ber-PIN tidak bisa masuk sama sekali -
+                  // dan hanya admin lain yang bisa membereskannya. Karena itu
+                  // disebut di sini, tempat admin memang sedang melihat
+                  // daftar akun, bukan menunggu ia melapor "tidak bisa login".
+                  if (user.isAdmin && !user.berPin)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 4),
+                      child: Text(
+                        'BELUM BER-PIN - tidak bisa login. Ketuk ubah, isi '
+                        'PIN awal, sampaikan ke pemiliknya.',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.danger,
+                        ),
+                      ),
+                    )
+                  else if (user.isAdmin && user.pinHarusGanti)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 4),
+                      child: Text(
+                        'PIN awal belum diganti pemiliknya',
+                        style: TextStyle(fontSize: 11, color: AppColors.warning),
+                      ),
+                    ),
                   const SizedBox(height: 4),
                   Text(
                     user.teamLabel,
@@ -386,6 +426,11 @@ class _UserFormState extends State<_UserForm> {
   late List<AppPermission> _permissions;
   late bool _active;
 
+  /// PIN awal untuk akun admin - wajib saat membuat, opsional saat menyunting
+  /// (diisi hanya untuk mengatur ulang). Disampaikan langsung ke pemiliknya;
+  /// server menandainya wajib diganti pada login pertama.
+  final _pinAwal = TextEditingController();
+
   @override
   void initState() {
     super.initState();
@@ -406,6 +451,7 @@ class _UserFormState extends State<_UserForm> {
   @override
   void dispose() {
     _nik.dispose();
+    _pinAwal.dispose();
     super.dispose();
   }
 
@@ -418,9 +464,24 @@ class _UserFormState extends State<_UserForm> {
   }
 
   void _submit() {
+    final pin = _pinAwal.text.trim();
+    if (_role == UserRole.admin) {
+      final baru = widget.user == null;
+      if (baru && pin.isEmpty) {
+        AppFeedback.error(context, 'Akun admin baru wajib diberi PIN awal.');
+        return;
+      }
+      if (pin.isNotEmpty && !RegExp(r'^[0-9]{4,8}$').hasMatch(pin)) {
+        AppFeedback.error(context, 'PIN awal harus 4-8 digit angka.');
+        return;
+      }
+    }
+
     Navigator.pop(
       context,
-      AppUser(
+      _HasilForm(
+        pinAwal: (_role == UserRole.admin && pin.isNotEmpty) ? pin : null,
+        AppUser(
         nik: _nik.text.trim().toUpperCase(),
         // Server tidak menyimpan nama karyawan, jadi NIK sekaligus menjadi
         // identitas yang ditampilkan - bukan nama kosong yang membingungkan.
@@ -434,6 +495,7 @@ class _UserFormState extends State<_UserForm> {
             ? AppPermission.values
             : _permissions,
         active: _active,
+      ),
       ),
     );
   }
@@ -551,6 +613,31 @@ class _UserFormState extends State<_UserForm> {
               ),
             ),
             const SizedBox(height: 16),
+            if (_role == UserRole.admin) ...[
+              TextFormField(
+                controller: _pinAwal,
+                obscureText: true,
+                keyboardType: TextInputType.number,
+                autocorrect: false,
+                enableSuggestions: false,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(8),
+                ],
+                style: const TextStyle(fontSize: 18, letterSpacing: 6),
+                decoration: InputDecoration(
+                  labelText: widget.user == null
+                      ? 'PIN awal (wajib)'
+                      : 'PIN awal baru (kosongkan bila tidak diubah)',
+                  prefixIcon: const Icon(Icons.pin_outlined),
+                  helperText: 'Sampaikan langsung ke pemiliknya. Ia wajib '
+                      'menggantinya saat login pertama - Anda tidak akan '
+                      'tahu PIN akhirnya.',
+                  helperMaxLines: 3,
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
             if (_role == UserRole.operator) ...[
               const Text(
                 'Hak akses menu',

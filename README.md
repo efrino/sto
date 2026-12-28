@@ -116,6 +116,7 @@ flutter test --update-goldens  # after intentionally changing the paper layout
 | [docs/API_CONTRACT.md](docs/API_CONTRACT.md) | Request/response contract for existing and proposed endpoints |
 | [docs/SKENARIO_CETAK.md](docs/SKENARIO_CETAK.md) | Printing failure scenarios and how the app handles them |
 | [docs/AUDIT_GO_LIVE.md](docs/AUDIT_GO_LIVE.md) | Pre-go-live audit: findings, risks and decisions |
+| [docs/RILIS.md](docs/RILIS.md) | Versioning, tagged releases and in-app updates |
 | [docs/RILIS_PLAYSTORE.md](docs/RILIS_PLAYSTORE.md) | Release checklist for Google Play |
 
 ## Author

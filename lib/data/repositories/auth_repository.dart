@@ -112,6 +112,32 @@ class AuthRepository {
     return remote;
   }
 
+  /// Lihat [ApiGateway.pinBelumDiatur].
+  bool get pinBelumDiatur => api.pinBelumDiatur;
+
+  /// Lihat [ApiGateway.pinHarusGanti].
+  bool get pinHarusGanti => api.pinHarusGanti;
+
+  /// Menyetel PIN admin lalu menyimpan token sesi baru yang diterbitkan.
+  ///
+  /// Token lama dicabut server pada saat yang sama, jadi token baru HARUS
+  /// langsung dipersistkan - kalau tidak, permintaan berikutnya ditolak 401
+  /// dan admin yang baru saja menyetel PIN justru terlempar keluar.
+  Future<AppUser> setPin(
+    AppUser user, {
+    required String pinBaru,
+    String? pinLama,
+  }) async {
+    final token = await api.setPin(
+      nik: user.nik,
+      pinBaru: pinBaru,
+      pinLama: pinLama,
+    );
+    final diperbarui = user.copyWith(token: token);
+    await _persist(diperbarui);
+    return diperbarui;
+  }
+
   /// Menarik ulang identitas user yang sedang login dari server.
   ///
   /// Dipakai supaya perubahan izin oleh admin langsung terasa tanpa perlu
@@ -124,11 +150,32 @@ class AuthRepository {
   Future<AppUser?> refreshSession() async {
     final cached = await prefs.readUser();
     if (cached == null) return null;
+
+    // Admin bertoken: cukup `token-check`. Ia tidak menyentuh tokennya, jadi
+    // dua denyut yang kebetulan bersamaan tidak saling mencabut - balapan
+    // yang, lewat `login`, membuat admin terlempar tanpa sebab pada
+    // deployment yang merotasi token. Profil admin tidak perlu ditarik ulang
+    // di sini: menunya memang selalu lengkap dan areanya tak terbatas.
+    //
+    // Hanya 401 berAMPLOP yang dilempar - itu keputusan server bahwa sesi
+    // ini sudah mati (login PIN di perangkat lain, atau 12 jam berlalu).
+    if (cached.isAdmin && (cached.token ?? '').isNotEmpty) {
+      api.authToken = cached.token;
+      await api.tokenCheck(cached.nik);
+      return cached;
+    }
+
     final identitas = await deviceRepository.identity();
     final segar = await api.login(cached.nik, androidId: identitas.deviceId);
 
     await userDao.save(segar);
-    await _persist(segar.copyWith(token: cached.token));
+    // Server memperpanjang token admin pada tiap penyegaran dan mengirim yang
+    // baru; kalau yang lama yang disimpan, 12 jam kemudian sesinya mati di
+    // tengah pekerjaan padahal perangkatnya aktif terus.
+    final token = (segar.token != null && segar.token!.isNotEmpty)
+        ? segar.token
+        : cached.token;
+    await _persist(segar.copyWith(token: token));
     return segar;
   }
 
@@ -166,6 +213,19 @@ class AuthRepository {
   }
 
   Future<void> logout() async {
+    // Token dicabut di server lebih dulu - token yang tertinggal di perangkat
+    // yang hilang tetap hidup 12 jam kalau tidak. Kegagalannya didiamkan:
+    // sesi lokal tetap dihapus, dan tokennya toh kedaluwarsa sendiri.
+    final cached = await prefs.readUser();
+    if (cached != null && cached.isAdmin && (cached.token ?? '').isNotEmpty) {
+      try {
+        api.authToken = cached.token;
+        await api.logoutServer(cached.nik);
+      } catch (_) {
+        // offline / token sudah tidak berlaku - tidak apa-apa
+      }
+    }
+
     await prefs.clearUser();
     api.authToken = null;
   }

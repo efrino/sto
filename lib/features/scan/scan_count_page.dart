@@ -9,6 +9,9 @@ import '../../core/widgets/app_feedback.dart';
 import '../../data/models/app_user.dart';
 import '../../data/models/sto_count.dart';
 import '../../data/repositories/count_repository.dart';
+import '../../core/utils/pesan_galat.dart';
+import '../../data/models/sto_event.dart';
+import '../../state/admin_provider.dart';
 import '../../state/count_provider.dart';
 import '../../state/session_provider.dart';
 import 'widgets/tag_scanner.dart';
@@ -40,26 +43,33 @@ class _ScanCountPageState extends State<ScanCountPage> {
     await HapticFeedback.mediumImpact();
     await deps.sound.beep();
 
-    if (!user.hasTeam) {
+    // Pemeriksaan tim ditunda sampai mode event-nya diketahui (di bawah):
+    // pada event 1 tim, operator tanpa tim pun boleh menghitung.
+    // Detailnya HARUS datang dari server - tidak ada cadangan lokal. Jaringan
+    // mati melempar, dan itu dikatakan apa adanya: menghitung dengan keadaan
+    // tag yang basi (mis. sudah dibatalkan admin) jauh lebih mahal daripada
+    // menunggu sinyal.
+    final ScannedTag? hasil;
+    try {
+      hasil = await counts.lookup(tagNo, user: user);
+    } catch (e) {
       if (!mounted) return;
       setState(() => _handling = false);
-      AppFeedback.error(
-        context,
-        'Tim untuk NIK ${user.nik} belum diatur admin (Setting > User).',
-      );
+      await deps.sound.error();
+      if (!mounted) return;
+      AppFeedback.error(context, PesanGalat.manusiawi(e));
       return;
     }
-
-    final tag = await counts.lookup(tagNo, user: user);
     if (!mounted) return;
 
-    if (tag == null) {
+    if (hasil == null) {
       setState(() => _handling = false);
       await deps.sound.error();
       if (!mounted) return;
       AppFeedback.error(context, 'Tag $tagNo tidak ditemukan.');
       return;
     }
+    final tag = hasil;
 
     // Tag yang dibatalkan / sedang diajukan batal tidak boleh dihitung.
     if (!tag.bolehDihitung) {
@@ -70,14 +80,60 @@ class _ScanCountPageState extends State<ScanCountPage> {
       return;
     }
 
-    final milikTim = await counts.myTeamCount(tag.tagNo, user);
-    final timLain = await counts.otherTeamCounts(tag.tagNo, user);
+    // Mode tim ditentukan event tempat tag ini dibuat - bukan setelan
+    // perangkat. Pada mode 1 tim, satu scan mengisi kedua slot sekaligus di
+    // server, jadi "tim saya" dan "tim lain" tidak lagi punya arti.
+    final admin = context.read<AdminProvider>();
+    final event = admin.events.cast<StoEvent?>().firstWhere(
+          (e) => e != null && e.id == '${tag.eventId ?? ''}',
+          orElse: () => admin.activeEvent,
+        );
+    final satuTim = (event?.totalTim ?? 2) == 1;
+
+    if (!satuTim && !user.hasTeam) {
+      setState(() => _handling = false);
+      AppFeedback.error(
+        context,
+        'Tim untuk NIK ${user.nik} belum diatur admin (Setting > User). '
+        'Event ini dihitung 2 tim, jadi timnya harus jelas.',
+      );
+      return;
+    }
+
+    // Server tetap meminta `tim` walau modenya 1 tim ("aplikasi tetap
+    // mengirim tim seperti biasa; server yang memutuskan cara menulisnya").
+    // Operator tanpa tim dikirim sebagai A - nilainya tidak berarti apa-apa
+    // di mode ini karena kedua slot diisi sekaligus.
+    final pengirim = (satuTim && !user.hasTeam) ? user.copyWith(team: 'A') : user;
+
+    // Hitungan yang sudah ada dibaca dari jawaban server, bukan catatan
+    // perangkat - handheld lain bisa saja sudah menghitung tag ini. Catatan
+    // lokal hanya dipakai saat server tidak terjangkau.
+    final StoCount? milikTim;
+    final List<StoCount> timLain;
+    if (tag.fromServer) {
+      milikTim = satuTim ? tag.hitunganSatuTim : tag.hitunganTim(pengirim.team);
+      timLain = satuTim
+          ? const []
+          : tag.hitungan
+              .where((h) => h.team.toUpperCase() != pengirim.team.toUpperCase())
+              .toList();
+    } else {
+      milikTim = await counts.myTeamCount(tag.tagNo, pengirim);
+      timLain = await counts.otherTeamCounts(tag.tagNo, pengirim);
+    }
     if (!mounted) return;
 
     await _scannerKey.currentState?.pauseCamera();
     if (!mounted) return;
 
-    await _showForm(tag: tag, user: user, existing: milikTim, others: timLain);
+    await _showForm(
+      tag: tag,
+      user: pengirim,
+      existing: milikTim,
+      others: timLain,
+      satuTim: satuTim,
+    );
     if (!mounted) return;
 
     await _scannerKey.currentState?.resumeCamera();
@@ -91,6 +147,7 @@ class _ScanCountPageState extends State<ScanCountPage> {
     required AppUser user,
     required StoCount? existing,
     required List<StoCount> others,
+    bool satuTim = false,
   }) {
     // Koreksi hanya boleh oleh pencatat yang sama (aturan satu tim satu angka).
     final terkunci = existing != null && existing.nik != user.nik;
@@ -108,6 +165,7 @@ class _ScanCountPageState extends State<ScanCountPage> {
         existing: existing,
         others: others,
         locked: terkunci,
+        satuTim: satuTim,
         onSubmit: (qty) async {
           Navigator.pop(sheetContext);
           await _submit(tag, user, qty);
@@ -161,6 +219,7 @@ class _CountForm extends StatefulWidget {
     required this.others,
     required this.locked,
     required this.onSubmit,
+    this.satuTim = false,
   });
 
   final ScannedTag tag;
@@ -168,6 +227,10 @@ class _CountForm extends StatefulWidget {
   final StoCount? existing;
   final List<StoCount> others;
   final bool locked;
+
+  /// Event ini dihitung SATU tim: label tim tidak ditampilkan, dan hitungan
+  /// yang ada berlaku untuk semua orang - bukan "milik tim Anda".
+  final bool satuTim;
   final Future<void> Function(int qty) onSubmit;
 
   @override
@@ -242,7 +305,10 @@ class _CountFormState extends State<_CountForm> {
             _row('Nama', tag.partName),
             _row('Area', tag.area),
             _row('Status part', tag.partType),
-            _row('Tim Anda', widget.user.teamLabel),
+            _row(
+              widget.satuTim ? 'Skema hitung' : 'Tim Anda',
+              widget.satuTim ? '1 tim (satu hitungan per tag)' : widget.user.teamLabel,
+            ),
             if (widget.others.isNotEmpty)
               _row(
                 'Tim lain',
@@ -260,8 +326,11 @@ class _CountFormState extends State<_CountForm> {
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Text(
-                  'Tag ini sudah dihitung ${existing!.nik} dari tim yang sama '
-                  '(${existing.qty} ${existing.unit}). Koreksi hanya boleh '
+                  widget.satuTim
+                      ? 'Tag ini sudah dihitung ${existing!.nik} '
+                          '(${existing.qty} ${existing.unit}). Koreksi hanya boleh '
+                      : 'Tag ini sudah dihitung ${existing!.nik} dari tim yang sama '
+                          '(${existing.qty} ${existing.unit}). Koreksi hanya boleh '
                   'dilakukan oleh pencatatnya.',
                   style: const TextStyle(
                     fontSize: 12.5,
