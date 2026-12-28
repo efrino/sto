@@ -5,6 +5,7 @@ import '../../app.dart';
 import '../../core/config/app_config.dart';
 import '../../core/di/dependencies.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/widgets/app_version_text.dart';
 
 /// Layar pertama pada pemasangan baru: memberi nama perangkat ini.
 ///
@@ -180,8 +181,8 @@ class _NamaPerangkatPageState extends State<NamaPerangkatPage> {
               ),
               const SizedBox(height: 26),
               Center(
-                child: Text(
-                  '${AppConfig.appName} v1.1.0',
+                child: AppVersionText(
+                  builder: (versi) => '${AppConfig.appName} $versi',
                   style: const TextStyle(
                     fontSize: 11,
                     color: AppColors.textMuted,

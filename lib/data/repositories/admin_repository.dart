@@ -86,6 +86,7 @@ class AdminRepository {
     AppUser user, {
     String? previousNik,
     AppUser? admin,
+    String? pinAwal,
   }) async {
     final nik = user.nik.trim().toUpperCase();
     if (nik.length < 3) {
@@ -130,9 +131,15 @@ class AdminRepository {
     if (admin != null && admin.isAdmin) {
       try {
         if (isNew) {
+          if (user.isAdmin && (pinAwal == null || pinAwal.isEmpty)) {
+            throw AdminRuleException(
+              'Akun admin baru wajib diberi PIN awal (4-8 digit).',
+            );
+          }
           await api.registerUser(
             user.copyWith(nik: nik),
             createdBy: admin.nik,
+            pinAwal: user.isAdmin ? pinAwal : null,
           );
         } else {
           await api.updateUser(
@@ -142,6 +149,9 @@ class AdminRepository {
             team: user.team,
             areas: user.areas,
             permissions: user.permissions.map((p) => p.name).toList(),
+            // Diisi hanya untuk mengatur ulang PIN admin lain (lupa PIN,
+            // atau akun lama yang belum pernah ber-PIN).
+            pinBaru: user.isAdmin ? pinAwal : null,
           );
         }
       } on ApiException catch (e) {

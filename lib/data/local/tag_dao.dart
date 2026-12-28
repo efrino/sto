@@ -158,18 +158,6 @@ class TagDao {
     return (await findByTagNo(tagNo))!;
   }
 
-  /// Daftar pengajuan pembatalan yang menunggu persetujuan admin.
-  Future<List<StoTag>> pendingCancelRequests({int limit = 100}) async {
-    final db = await _db.database;
-    final rows = await db.query(
-      AppDatabase.tableTags,
-      where: 'status = ?',
-      whereArgs: [TagStatus.pendingCancel.name],
-      orderBy: 'cancel_requested_at ASC',
-      limit: limit,
-    );
-    return rows.map(StoTag.fromMap).toList();
-  }
 
   /// Membatalkan seluruh tag pada satu batch - hanya dipakai admin.
   Future<int> cancelBatch(
@@ -271,34 +259,6 @@ class TagDao {
     return rows.map(StoTag.fromMap).toList();
   }
 
-  Future<List<StoTag>> recent({
-    int limit = 100,
-    TagStatus? status,
-    String? keyword,
-  }) async {
-    final db = await _db.database;
-    final where = <String>[];
-    final args = <Object?>[];
-    if (status != null) {
-      where.add('status = ?');
-      args.add(status.name);
-    }
-    if (keyword != null && keyword.trim().isNotEmpty) {
-      final key = '%${keyword.trim().toLowerCase()}%';
-      where.add(
-        '(LOWER(tag_no) LIKE ? OR LOWER(part_number) LIKE ? OR LOWER(job_number) LIKE ?)',
-      );
-      args.addAll([key, key, key]);
-    }
-    final rows = await db.query(
-      AppDatabase.tableTags,
-      where: where.isEmpty ? null : where.join(' AND '),
-      whereArgs: args.isEmpty ? null : args,
-      orderBy: 'id DESC',
-      limit: limit,
-    );
-    return rows.map(StoTag.fromMap).toList();
-  }
 
   Future<List<StoTag>> pendingSync({int limit = 200}) async {
     final db = await _db.database;
@@ -312,69 +272,7 @@ class TagDao {
     return rows.map(StoTag.fromMap).toList();
   }
 
-  /// Ringkasan untuk dashboard: total tag hari ini, tercetak, dibatalkan, draft.
-  Future<Map<String, int>> todaySummary() async {
-    final db = await _db.database;
-    final today = DateTime.now();
-    final prefix =
-        '${today.year.toString().padLeft(4, '0')}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
-    final rows = await db.rawQuery(
-      '''
-      SELECT status, COUNT(*) AS c
-      FROM ${AppDatabase.tableTags}
-      WHERE substr(created_at, 1, 10) = ?
-      GROUP BY status
-      ''',
-      [prefix],
-    );
-    final result = <String, int>{
-      'total': 0,
-      TagStatus.draft.name: 0,
-      TagStatus.printed.name: 0,
-      TagStatus.pendingCancel.name: 0,
-      TagStatus.cancelled.name: 0,
-    };
-    for (final row in rows) {
-      final status = row['status'] as String? ?? TagStatus.draft.name;
-      final count = (row['c'] as num?)?.toInt() ?? 0;
-      result[status] = count;
-      result['total'] = (result['total'] ?? 0) + count;
-    }
-    final pending = await db.rawQuery(
-      'SELECT COUNT(*) AS c FROM ${AppDatabase.tableTags} WHERE sync_status != ?',
-      [SyncStatus.synced.name],
-    );
-    result['pending_sync'] = (pending.first['c'] as num?)?.toInt() ?? 0;
-    return result;
-  }
 
-  /// Aktivitas hari ini pada perangkat ini: berapa tag yang benar-benar
-  /// tercetak dan berapa yang masuk proses pembatalan (diajukan atau sudah
-  /// dibatalkan). Dipakai kartu ringkasan di halaman utama.
-  Future<Map<String, int>> todayActivity() async {
-    final db = await _db.database;
-    final now = DateTime.now();
-    final hari = '${now.year.toString().padLeft(4, '0')}-'
-        '${now.month.toString().padLeft(2, '0')}-'
-        '${now.day.toString().padLeft(2, '0')}';
-
-    final cetak = await db.rawQuery(
-      'SELECT COUNT(*) AS c FROM ${AppDatabase.tableTags} '
-      'WHERE substr(printed_at, 1, 10) = ?',
-      [hari],
-    );
-    final batal = await db.rawQuery(
-      'SELECT COUNT(*) AS c FROM ${AppDatabase.tableTags} '
-      'WHERE substr(cancelled_at, 1, 10) = ? '
-      'OR substr(cancel_requested_at, 1, 10) = ?',
-      [hari, hari],
-    );
-
-    return {
-      'printed': (cetak.first['c'] as num?)?.toInt() ?? 0,
-      'cancel': (batal.first['c'] as num?)?.toInt() ?? 0,
-    };
-  }
 
   /// Nomor urut lokal terakhir untuk prefix tertentu (fallback offline).
   Future<int> lastSequenceForPrefix(String prefix) async {
@@ -386,21 +284,4 @@ class TagDao {
     return (rows.first['s'] as num?)?.toInt() ?? 0;
   }
 
-  Future<List<PrintBatch>> recentBatches({int limit = 30}) async {
-    final db = await _db.database;
-    final rows = await db.rawQuery(
-      '''
-      SELECT b.*,
-             SUM(CASE WHEN t.status = 'printed'   THEN 1 ELSE 0 END) AS printed_count,
-             SUM(CASE WHEN t.status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_count
-      FROM ${AppDatabase.tableBatches} b
-      LEFT JOIN ${AppDatabase.tableTags} t ON t.batch_id = b.batch_id
-      GROUP BY b.batch_id
-      ORDER BY b.created_at DESC
-      LIMIT ?
-      ''',
-      [limit],
-    );
-    return rows.map(PrintBatch.fromMap).toList();
-  }
 }

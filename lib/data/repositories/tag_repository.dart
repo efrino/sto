@@ -248,25 +248,37 @@ class TagRepository {
     return affected;
   }
 
-  Future<List<StoTag>> pendingCancelRequests({int limit = 100}) =>
-      tagDao.pendingCancelRequests(limit: limit);
-
+  /// Tag satu batch cetak yang BARU SAJA dibuat perangkat ini.
+  ///
+  /// Satu-satunya pembacaan lokal yang tersisa, dan bukan cache: lembaran
+  /// yang harus keluar dari printer sekarang ada di antrean perangkat ini,
+  /// bukan di server. Riwayat dan ringkasan tidak lewat sini.
   Future<List<StoTag>> byBatch(String batchId) => tagDao.byBatch(batchId);
 
-  Future<List<StoTag>> history({
-    int limit = 100,
-    TagStatus? status,
-    String? keyword,
-  }) =>
-      tagDao.recent(limit: limit, status: status, keyword: keyword);
-
-  Future<List<PrintBatch>> recentBatches({int limit = 30}) =>
-      tagDao.recentBatches(limit: limit);
-
-  Future<Map<String, int>> todaySummary() => tagDao.todaySummary();
-
   /// Cetak & pembatalan hari ini - untuk kartu ringkasan.
-  Future<Map<String, int>> todayActivity() => tagDao.todayActivity();
+  ///
+  /// Dihitung dari `print-history` milik server supaya angkanya sama di semua
+  /// handheld. Dihitung dari catatan perangkat, tiap HP melaporkan angka yang
+  /// berbeda untuk STO yang sama. Melempar [ApiException] bila server diam.
+  Future<Map<String, int>> todayActivity(String nik) async {
+    final riwayat = await api.fetchPrintHistory(nik: nik, limit: 500);
+    final kini = DateTime.now();
 
-  Future<StoTag?> findByTagNo(String tagNo) => tagDao.findByTagNo(tagNo);
+    bool hariIni(DateTime? waktu) =>
+        waktu != null &&
+        waktu.year == kini.year &&
+        waktu.month == kini.month &&
+        waktu.day == kini.day;
+
+    var dicetak = 0;
+    var batal = 0;
+    for (final baris in riwayat.entries) {
+      if (hariIni(baris.printedAt)) dicetak++;
+      // "Tag batal" mencakup yang sudah dibatalkan DAN yang pengajuannya
+      // masih menggantung - keduanya sama-sama tidak boleh dihitung.
+      if (hariIni(baris.cancelRequestedAt)) batal++;
+    }
+
+    return {'printed': dicetak, 'cancel': batal};
+  }
 }

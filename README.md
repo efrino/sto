@@ -126,7 +126,7 @@ Saat API siap:
 ```bash
 flutter pub get
 flutter run                 # pasang ke perangkat MPOS / HP Android
-flutter build apk --release # rilis
+flutter build apk --release # rilis (versi & tag: docs/RILIS.md)
 ```
 
 Di emulator atau HP tanpa printer internal, aplikasi memakai printer simulasi sendiri

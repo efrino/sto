@@ -66,14 +66,38 @@ class DeviceRepository {
     return dao.findById(id.deviceId);
   }
 
-  // Pemulihan nama perangkat dari server saat pasang ulang SENGAJA dibuang.
-  // Cara satu-satunya adalah memanggil device-detail (khusus admin) memakai
-  // NIK admin yang ditanam di APK - dan NIK yang tertanam bisa dibaca siapa
-  // pun yang membongkar APK-nya. Tanpa kata sandi, itu kunci penuh ke
-  // seluruh sistem, ditukar dengan penghematan satu kali ketik nama.
-  // Server tetap menyimpan nama lamanya: klaim perangkat tidak menimpa nama
-  // yang sudah ada, jadi yang diketik ulang hanya berlaku bila perangkatnya
-  // memang belum pernah terdaftar.
+  /// Nama perangkat ini menurut server, bila sudah pernah didaftarkan.
+  ///
+  /// Dipakai saat aplikasi dipasang ulang: perangkat yang sudah dikenal tidak
+  /// perlu dinamai lagi. Lewat `device-lookup` yang publik dan miskin (hanya
+  /// nama + id) - BUKAN `device-detail` yang khusus admin. Versi lama fitur
+  /// ini memanggil device-detail dengan NIK admin yang ditanam di APK; itu
+  /// sudah dibuang dan tidak boleh kembali.
+  ///
+  /// null bila belum dikenal, server tidak terjangkau, ATAU endpoint-nya
+  /// belum ada di deployment yang dipakai (mspin belum, 14 Sep 2026) -
+  /// ketiganya berujung sama: layar penamaan ditampilkan seperti biasa.
+  Future<String?> namaDariServer() async {
+    final identitas = await identity();
+    final androidId = identitas.deviceId.trim();
+    if (androidId.isEmpty) return null;
+    try {
+      // Batas waktu pendek: ini di layar pembuka. Perangkat baru di luar
+      // jangkauan server tidak boleh menatap logo 15 detik hanya untuk tahu
+      // bahwa ia harus mengetik nama.
+      final nama = await api
+          .deviceLookup(androidId)
+          .timeout(const Duration(seconds: 4));
+      if (nama == null) return null;
+
+      // Sekalian dicatat lokal supaya layar Perangkat langsung menampilkannya.
+      final device = await ensureRegistered();
+      await dao.save(device.copyWith(assetName: nama, lastSeenAt: DateTime.now()));
+      return nama;
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// Menyimpan keputusan server setelah login berhasil.
   ///

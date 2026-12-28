@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sto_prep/core/config/app_config.dart';
+import 'package:sto_prep/data/local/prefs_store.dart';
 
 /// Alamat server yang salah satu ruasnya kurang membuat SELURUH panggilan
 /// dijawab 404 - dan gejalanya tidak terlihat seperti salah alamat, melainkan
@@ -34,6 +36,36 @@ void main() {
       // 192.168.10.67 hanya menjawab dari dalam, dan diamnya aplikasi tidak
       // memberi petunjuk apa pun soal itu.
       expect(AppConfig.defaultBaseUrl, startsWith('https://'));
+    });
+  });
+
+  group('Alamat tersimpan di handheld', () {
+    const baru = 'https://mspin.newarmada.biz/sto-v2/api';
+
+    Future<String> baca(String tersimpan) {
+      SharedPreferences.setMockInitialValues({'base_url': tersimpan});
+      PrefsStore.instance.resetForTests();
+      return PrefsStore.instance.baseUrl();
+    }
+
+    tearDown(PrefsStore.instance.resetForTests);
+
+    for (final lama in [
+      'https://mspin.newarmada.biz/sto/public/api',
+      'https://mspin.newarmada.biz/sto-v2/public',
+      'https://mspin.newarmada.biz/sto-v2/public/api',
+      'https://mspin.newarmada.biz/sto-v2/public/api/',
+    ]) {
+      test('$lama dipindahkan ke alamat yang hidup', () async {
+        expect(await baca(lama), baru);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString('base_url'), baru);
+      });
+    }
+
+    test('alamat jaringan pabrik tidak disentuh', () async {
+      const pabrik = 'http://192.168.10.67/majsf_rest_api/api';
+      expect(await baca(pabrik), pabrik);
     });
   });
 }

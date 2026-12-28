@@ -80,13 +80,19 @@ tanpa itu tombol Siapkan menolak bekerja dan aplikasi kembali tampak rusak.
 pernah diunggah, walau berkasnya berbeda.
 
 ```yaml
-version: 1.0.0+1     # unggahan pertama
-version: 1.0.1+2     # perbaikan berikutnya, dan seterusnya
+version: 1.2.0+10200     # MAJOR*10000 + MINOR*100 + PATCH
+version: 1.2.1+10201     # perbaikan berikutnya, dan seterusnya
 ```
+
+Aturan lengkapnya di [RILIS.md](RILIS.md).
 
 ---
 
 ## 3. Membangun berkas unggahan
+
+> **Matikan update otomatis dulu.** Aplikasi Play tidak boleh memperbarui diri di
+> luar Play. Sebelum mengunggah, hapus izin `REQUEST_INSTALL_PACKAGES` dari
+> manifest dan `UpdateGate` dari `lib/app.dart`.
 
 Play menerima **Android App Bundle** (`.aab`), bukan APK:
 

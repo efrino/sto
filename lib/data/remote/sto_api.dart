@@ -105,6 +105,37 @@ abstract class StoApi {
 
   Future<void> createBatch(PrintBatch batch, List<StoTag> tags);
 
+  /// Memeriksa apakah token sesi admin yang tersimpan masih sah.
+  ///
+  /// Melempar [ApiException] 401 berAMPLOP (`pin_diperlukan: 1`) bila tidak;
+  /// itu yang dipakai SessionProvider untuk mengeluarkan sesi. Tidak
+  /// menyentuh tokennya sama sekali - aman dipanggil sesering apa pun, dan
+  /// bebas dari balapan rotasi token yang ada pada `login`.
+  Future<void> tokenCheck(String nik);
+
+  /// Mencabut token sesi admin di server. Gagalnya didiamkan pemanggil:
+  /// sesi lokal tetap dihapus.
+  Future<void> logoutServer(String nik);
+
+  /// Menyetel atau mengganti PIN akun admin.
+  ///
+  /// Mengembalikan token sesi baru - yang lama dicabut server, jadi pemanggil
+  /// wajib menyimpannya. [pinLama] boleh kosong bila ini PIN pertama (server
+  /// menerima token sesi yang berlaku sebagai gantinya).
+  Future<String> setPin({
+    required String nik,
+    required String pinBaru,
+    String? pinLama,
+  });
+
+  /// Nama perangkat yang sudah terdaftar untuk [androidId], atau null bila
+  /// belum dikenal server. Tanpa NIK: dipanggil sebelum siapa pun login.
+  ///
+  /// Melempar [ApiException] bila server tidak terjangkau atau endpoint-nya
+  /// belum ada di deployment itu - pemanggil memperlakukan keduanya sama
+  /// dengan "tidak dikenal" (layar penamaan tetap ditampilkan).
+  Future<String?> deviceLookup(String androidId);
+
   /// Memindahkan pemasangan [nik] ke perangkat ini.
   ///
   /// Dipakai ketika login ditolak karena NIK-nya terpasang di perangkat lain -
@@ -288,6 +319,7 @@ abstract class StoApi {
     AppUser user, {
     required String createdBy,
     int? deviceId,
+    String? pinAwal,
   });
 
   /// Daftar akun dari server. [deviceId] menyaring per perangkat - dipakai
@@ -315,6 +347,7 @@ abstract class StoApi {
     int? deviceId,
     List<String>? areas,
     List<String>? permissions,
+    String? pinBaru,
   });
 
   /// Hapus akun. Server membalas `confirm` bila user itu pernah mencetak tag.
@@ -415,7 +448,16 @@ class HttpStoApi implements StoApi {
       // terdaftar pada NIK tsb. Login TIDAK menugaskan perangkat - kalau
       // bisa, pemeriksaan ini jadi tidak ada gunanya.
       'android_id': ?androidId,
+      // PIN hanya berarti bagi akun admin yang sudah menyetelnya; server
+      // mengabaikannya untuk yang lain. Penyegaran sesi berkala TIDAK
+      // mengirim PIN - ia membawa token dari login sebelumnya (header
+      // Authorization), dan server memperpanjangnya.
+      if (password != null && password.isNotEmpty) 'pin': password,
     });
+    // Admin yang belum menyetel PIN diberi tahu server; aplikasi menyimpannya
+    // supaya beranda bisa mengingatkan sekali.
+    _pinBelumDiatur = (body is Map) && '${body['pin_belum_diatur'] ?? 0}' == '1';
+    _pinHarusGanti = (body is Map) && '${body['pin_harus_ganti'] ?? 0}' == '1';
     final data = _data(body);
     if (data == null) {
       throw ApiException('Format respons login tidak dikenali.');
@@ -424,6 +466,54 @@ class HttpStoApi implements StoApi {
     final user = _userFromApi(data);
     if (user.nik.isEmpty) throw ApiException('NIK tidak terdaftar.');
     return user;
+  }
+
+  @override
+  Future<void> tokenCheck(String nik) async {
+    await _client.get(ApiEndpoints.tokenCheck, query: {'nik': nik});
+  }
+
+  @override
+  Future<void> logoutServer(String nik) async {
+    await _client.post(ApiEndpoints.logout, {'nik': nik});
+  }
+
+  @override
+  Future<String> setPin({
+    required String nik,
+    required String pinBaru,
+    String? pinLama,
+  }) async {
+    final body = await _client.post(ApiEndpoints.pinSet, {
+      'nik': nik,
+      'pin_baru': pinBaru,
+      if (pinLama != null && pinLama.isNotEmpty) 'pin_lama': pinLama,
+    });
+    final token = (body is Map) ? '${body['token'] ?? ''}'.trim() : '';
+    if (token.isEmpty) {
+      throw ApiException('Server tidak mengirim token sesi setelah PIN disetel.');
+    }
+    _pinBelumDiatur = false;
+    _pinHarusGanti = false;
+    return token;
+  }
+
+  @override
+  Future<String?> deviceLookup(String androidId) async {
+    try {
+      final body = await _client.get(
+        ApiEndpoints.deviceLookup,
+        query: {'android_id': androidId},
+      );
+      final data = (body is Map) ? body['data'] : null;
+      if (data is! Map) return null;
+      final nama = '${data['name'] ?? ''}'.trim();
+      return nama.isEmpty ? null : nama;
+    } on ApiException catch (e) {
+      // 404 berAMPLOP = server tahu, dan perangkat ini memang belum ada.
+      if (e.statusCode == 404 && e.body != null) return null;
+      rethrow;
+    }
   }
 
   @override
@@ -449,8 +539,13 @@ class HttpStoApi implements StoApi {
     AppUser user, {
     required String createdBy,
     int? deviceId,
+    String? pinAwal,
   }) async {
     final body = await _client.post(ApiEndpoints.register, {
+      // Akun admin lahir sudah ber-PIN (server menolak tanpa ini). PIN-nya
+      // dipilih admin yang mendaftarkan dan wajib diganti pemiliknya saat
+      // login pertama.
+      if (pinAwal != null && pinAwal.isNotEmpty) 'pin': pinAwal,
       // `nik` di sini adalah akun yang didaftarkan, jadi gerbang adminnya
       // bernama `created_by` - sekaligus jejak siapa yang mendaftarkan.
       'created_by': createdBy,
@@ -468,6 +563,15 @@ class HttpStoApi implements StoApi {
     _ingatPerangkat(data);
     return _userFromApi(data);
   }
+
+  /// true bila login terakhir adalah admin yang belum menyetel PIN.
+  bool get pinBelumDiatur => _pinBelumDiatur;
+  bool _pinBelumDiatur = false;
+
+  /// true bila login terakhir memakai PIN pemberian admin lain yang belum
+  /// diganti - aplikasi wajib mengantar ke layar ganti PIN lebih dulu.
+  bool get pinHarusGanti => _pinHarusGanti;
+  bool _pinHarusGanti = false;
 
   /// Perangkat yang terpasang pada user hasil login terakhir (bila ada).
   /// Diisi dari balasan login/register: `device_id`, `device_name`,
@@ -512,6 +616,15 @@ class HttpStoApi implements StoApi {
       // kembali sebagai SEMUA menu - suntingan izinnya seolah tidak pernah
       // tersimpan. Admin sendiri tetap terbuka lewat AppUser.can().
       permissions: AppPermission.parse(data['permissions']),
+      // Token sesi admin dari login/pin-set. Dulu TIDAK dibaca di sini - jadi
+      // token yang diterbitkan server hilang di aplikasi, dan setiap endpoint
+      // admin menjawab 401 "token diperlukan" padahal admin sudah login
+      // dengan PIN yang benar.
+      token: (data['token'] == null || '${data['token']}'.trim().isEmpty)
+          ? null
+          : '${data['token']}'.trim(),
+      berPin: '${data['ber_pin'] ?? 0}' == '1',
+      pinHarusGanti: '${data['pin_harus_ganti'] ?? 0}' == '1',
     );
   }
 
@@ -564,11 +677,14 @@ class HttpStoApi implements StoApi {
     int? deviceId,
     List<String>? areas,
     List<String>? permissions,
+    String? pinBaru,
   }) async {
     final body = await _client.post(ApiEndpoints.userUpdate, {
       'nik': adminNik,
       'nik_user': targetNik,
       'role': ?role,
+      // PIN awal untuk akun admin lain - server menandainya wajib diganti.
+      if (pinBaru != null && pinBaru.isNotEmpty) 'pin_baru': pinBaru,
       // String kosong = kosongkan; null = jangan disentuh. Keduanya berbeda
       // arti di server, jadi jangan disatukan.
       'tim': ?team,
@@ -1077,6 +1193,15 @@ class HttpStoApi implements StoApi {
     final queryNik = (nik ?? '').trim();
 
     // 1. Endpoint resmi: GET /sto/tag-detail?id_tag=...
+    //
+    // Dua jawaban server di sini bersifat FINAL dan tidak boleh ditutupi
+    // oleh cadangan di bawahnya:
+    //  - 404: tag memang tidak ada. Mencarinya lagi di riwayat hanya berisiko
+    //    mengembalikan tag lain yang kebetulan mirip.
+    //  - jaringan mati (tanpa kode HTTP): pemanggil harus TAHU ini offline,
+    //    supaya bisa jatuh ke catatan perangkat - bukan mengira tagnya tidak
+    //    ada. Dulu semua kegagalan ditelan jadi null, dan tag yang sah
+    //    dilaporkan "tidak ditemukan" tiap kali Wi-Fi tersendat.
     try {
       final body = await _client.get(ApiEndpoints.tagDetail, query: {
         'id_tag': cleanTag,
@@ -1095,8 +1220,14 @@ class HttpStoApi implements StoApi {
           return body.cast<String, dynamic>();
         }
       }
+    } on ApiException catch (e) {
+      // 404 BERAMPLOP JSON = server STO sendiri yang bilang tagnya tidak ada.
+      // 404 tanpa amplop = halaman HTML dari CI, artinya endpoint-nya yang
+      // belum ada di deployment itu - baru di situ cadangan di bawah dipakai.
+      if (e.statusCode == 404 && e.body != null) return null;
+      if (e.statusCode == null) rethrow; // offline - biar pemanggil yang tahu
     } catch (_) {
-      // Fallback bila /sto/tag-detail gagal (404 atau belum tersedia)
+      // Bentuk balasan tidak dikenali - coba cadangan.
     }
 
     // 2. Fallback: Cari di riwayat cetak (print-history)
@@ -1107,12 +1238,15 @@ class HttpStoApi implements StoApi {
         'limit': '5',
       });
       final printRows = _rows(printBody);
+      // Hanya yang nomornya PERSIS sama. Dulu, bila tidak ada yang cocok,
+      // baris pertama hasil pencarian dikembalikan - artinya operator yang
+      // memindai tag A bisa disodori detail tag B yang kebetulan mirip
+      // nomornya, lalu menghitung barang yang salah.
       final exact = printRows.firstWhere(
         (r) =>
             '${r['id_tag'] ?? r['tag_no'] ?? ''}'.trim().toUpperCase() ==
             cleanTag.toUpperCase(),
-        orElse: () =>
-            printRows.isNotEmpty ? printRows.first : const <String, dynamic>{},
+        orElse: () => const <String, dynamic>{},
       );
       if (exact.isNotEmpty) return exact;
     } catch (_) {

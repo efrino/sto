@@ -105,9 +105,16 @@ class PrefsStore {
     // mengganti alamat bawaan saja tidak memindahkan satu pun dari mereka -
     // mereka akan tetap bicara ke kode lama yang tidak mengenal izin cetak
     // maupun klaim perangkat, tanpa gejala apa pun selain fitur yang diam.
-    const lama = 'https://mspin.newarmada.biz/sto/public/api';
-    if (bersih == lama) {
-      const baru = 'https://mspin.newarmada.biz/sto-v2/public/api';
+    //
+    // Desember 2026: '/public' hilang dari alamat /sto-v2; bentuk lamanya
+    // dijawab 404 untuk semua endpoint, termasuk login.
+    const lama = {
+      'https://mspin.newarmada.biz/sto/public/api',
+      'https://mspin.newarmada.biz/sto-v2/public',
+      'https://mspin.newarmada.biz/sto-v2/public/api',
+    };
+    if (lama.contains(bersih)) {
+      const baru = 'https://mspin.newarmada.biz/sto-v2/api';
       await setBaseUrl(baru);
       return baru;
     }

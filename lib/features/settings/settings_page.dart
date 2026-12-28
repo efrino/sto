@@ -6,8 +6,11 @@ import '../../core/config/app_config.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/app_feedback.dart';
+import '../../core/widgets/app_version_text.dart';
 import '../../core/widgets/empty_state.dart';
 import '../../core/widgets/section_card.dart';
+import '../../core/widgets/update_gate.dart';
+import '../../services/update/app_update_service.dart';
 import '../../state/admin_provider.dart';
 import '../../state/printer_provider.dart';
 import '../../state/session_provider.dart';
@@ -81,6 +84,19 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
 
+
+  Future<void> _cekPembaruan() async {
+    final hasil = await UpdateGate.checkNow();
+    if (!mounted) return;
+    if (hasil == null) {
+      AppFeedback.info(
+        context,
+        'Server versi tidak terjangkau. Pastikan terhubung ke WiFi pabrik.',
+      );
+    } else if (hasil == UpdateKind.none) {
+      AppFeedback.success(context, 'STO sudah versi terbaru.');
+    }
+  }
 
   Future<void> _wipe(SettingsProvider settings) async {
     final ok = await AppFeedback.confirm(
@@ -156,6 +172,23 @@ class _SettingsPageState extends State<SettingsPage> {
                   subtitle: 'Pasang NIK ke perangkat, lepas saat event selesai',
                   onTap: () =>
                       Navigator.pushNamed(context, AppRoutes.adminDevices),
+                ),
+                const Divider(height: 20),
+                _tile(
+                  icon: Icons.lock_outline,
+                  title: 'PIN Admin',
+                  // Ditandai merah selama belum disetel: ini satu-satunya
+                  // hal di layar Setting yang, kalau dilewatkan, membuat
+                  // seluruh pengaman lain bisa dilewati siapa pun yang tahu
+                  // NIK admin.
+                  subtitle: context.watch<SessionProvider>().pinBelumDiatur
+                      ? 'BELUM DISETEL - siapa pun yang tahu NIK Anda bisa '
+                          'masuk sebagai admin'
+                      : 'Ganti PIN untuk login akun admin ini',
+                  color: context.watch<SessionProvider>().pinBelumDiatur
+                      ? AppColors.danger
+                      : AppColors.navy,
+                  onTap: () => Navigator.pushNamed(context, AppRoutes.pinAdmin),
                 ),
               ],
             ),
@@ -300,15 +333,22 @@ class _SettingsPageState extends State<SettingsPage> {
                   onChanged: settings.setSoundEnabled,
                   title: const Text('Bunyi & getar saat cetak'),
                 ),
+                const Divider(height: 20),
+                _tile(
+                  icon: Icons.system_update,
+                  title: 'Cek pembaruan',
+                  subtitle: 'Unduh dan pasang versi terbaru bila ada',
+                  onTap: _cekPembaruan,
+                ),
               ],
             ),
           ),
           const SizedBox(height: 18),
-          const Center(
-            child: Text(
-              '${AppConfig.appName} v1.1.0\n${AppConfig.companyName} - ${AppConfig.departement}',
-              textAlign: TextAlign.center,
-              style: TextStyle(
+          Center(
+            child: AppVersionText(
+              builder: (versi) =>
+                  '${AppConfig.appName} $versi\n${AppConfig.companyName} - ${AppConfig.departement}',
+              style: const TextStyle(
                 fontSize: 11,
                 height: 1.5,
                 color: AppColors.textMuted,

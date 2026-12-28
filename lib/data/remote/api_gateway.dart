@@ -97,6 +97,30 @@ class ApiGateway implements StoApi {
   Future<void> reportPrintFailed(StoTag tag, String message) =>
       _api.reportPrintFailed(tag, message);
 
+  /// Lihat [HttpStoApi.pinBelumDiatur].
+  bool get pinBelumDiatur => (_http as HttpStoApi).pinBelumDiatur;
+
+  /// Lihat [HttpStoApi.pinHarusGanti].
+  bool get pinHarusGanti => (_http as HttpStoApi).pinHarusGanti;
+
+  @override
+  Future<void> tokenCheck(String nik) => _api.tokenCheck(nik);
+
+  @override
+  Future<void> logoutServer(String nik) => _api.logoutServer(nik);
+
+  @override
+  Future<String> setPin({
+    required String nik,
+    required String pinBaru,
+    String? pinLama,
+  }) =>
+      _api.setPin(nik: nik, pinBaru: pinBaru, pinLama: pinLama);
+
+  @override
+  Future<String?> deviceLookup(String androidId) =>
+      _api.deviceLookup(androidId);
+
   @override
   Future<bool> claimDevice({
     required String nik,
@@ -298,8 +322,14 @@ class ApiGateway implements StoApi {
     AppUser user, {
     required String createdBy,
     int? deviceId,
+    String? pinAwal,
   }) =>
-      _api.registerUser(user, createdBy: createdBy, deviceId: deviceId);
+      _api.registerUser(
+        user,
+        createdBy: createdBy,
+        deviceId: deviceId,
+        pinAwal: pinAwal,
+      );
 
   @override
   Future<List<AppUser>> fetchUsers(
@@ -324,6 +354,7 @@ class ApiGateway implements StoApi {
     int? deviceId,
     List<String>? areas,
     List<String>? permissions,
+    String? pinBaru,
   }) =>
       _api.updateUser(
         adminNik: adminNik,
@@ -333,6 +364,7 @@ class ApiGateway implements StoApi {
         deviceId: deviceId,
         areas: areas,
         permissions: permissions,
+        pinBaru: pinBaru,
       );
 
   @override

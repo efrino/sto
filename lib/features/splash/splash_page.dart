@@ -66,7 +66,21 @@ class _SplashPageState extends State<SplashPage> {
     // catatan di DeviceRepository. Mengetik ulang nama sekali lebih murah
     // daripada menanam NIK admin di APK.
     final deps = context.read<AppDependencies>();
-    final namaPerangkat = await deps.prefs.namaPerangkat();
+    var namaPerangkat = await deps.prefs.namaPerangkat();
+
+    // Pasang ulang di perangkat yang sudah dikenal server: namanya diambil
+    // dari sana dan layar penamaan dilewati. Kalau server tidak menjawab
+    // (offline, atau deployment yang belum punya endpoint-nya), jatuh ke
+    // layar penamaan seperti biasa - tidak ada yang tertahan.
+    if (namaPerangkat.trim().isEmpty && session.status != SessionStatus.authenticated) {
+      setState(() => _status = 'Memeriksa perangkat...');
+      final dariServer = await deps.deviceRepository.namaDariServer();
+      if (!mounted) return;
+      if (dariServer != null && dariServer.isNotEmpty) {
+        await deps.prefs.setNamaPerangkat(dariServer);
+        namaPerangkat = dariServer;
+      }
+    }
     if (!mounted) return;
 
     final tujuan = session.status == SessionStatus.authenticated

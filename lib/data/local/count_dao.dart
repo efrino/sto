@@ -61,22 +61,6 @@ class CountDao {
     return count;
   }
 
-  /// Riwayat scan (hasil hitung) terbaru lebih dulu.
-  Future<List<StoCount>> recent({int limit = 200, String? keyword}) async {
-    final db = await _db.database;
-    final key = keyword?.trim().toLowerCase() ?? '';
-    final rows = await db.query(
-      AppDatabase.tableCounts,
-      where: key.isEmpty
-          ? null
-          : '(LOWER(tag_no) LIKE ? OR LOWER(part_number) LIKE ? '
-              'OR LOWER(job_number) LIKE ? OR LOWER(team) LIKE ?)',
-      whereArgs: key.isEmpty ? null : List.filled(4, '%$key%'),
-      orderBy: 'COALESCE(updated_at, counted_at) DESC',
-      limit: limit,
-    );
-    return rows.map(StoCount.fromMap).toList();
-  }
 
   Future<List<StoCount>> pendingSync({int limit = 200}) async {
     final db = await _db.database;
@@ -121,32 +105,4 @@ class CountDao {
     );
   }
 
-  /// Ringkasan untuk dashboard: jumlah tag terhitung & total qty hari ini.
-  Future<Map<String, int>> todaySummary() async {
-    final db = await _db.database;
-    final now = DateTime.now();
-    final prefix = '${now.year.toString().padLeft(4, '0')}-'
-        '${now.month.toString().padLeft(2, '0')}-'
-        '${now.day.toString().padLeft(2, '0')}';
-
-    final rows = await db.rawQuery(
-      '''
-      SELECT COUNT(*) AS jumlah, COALESCE(SUM(qty), 0) AS total
-      FROM ${AppDatabase.tableCounts}
-      WHERE substr(COALESCE(updated_at, counted_at), 1, 10) = ?
-      ''',
-      [prefix],
-    );
-    final pending = await db.rawQuery(
-      'SELECT COUNT(*) AS c FROM ${AppDatabase.tableCounts} '
-      'WHERE sync_status != ?',
-      [SyncStatus.synced.name],
-    );
-
-    return {
-      'scan': (rows.first['jumlah'] as num?)?.toInt() ?? 0,
-      'qty': (rows.first['total'] as num?)?.toInt() ?? 0,
-      'pending_sync': (pending.first['c'] as num?)?.toInt() ?? 0,
-    };
-  }
 }
