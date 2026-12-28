@@ -1,16 +1,13 @@
 <#
 .SYNOPSIS
-  Rilis STO satu perintah: versi -> test & build -> tag -> GitHub Release -> server 67.
+  Rilis STO satu perintah: naikkan versi -> test -> commit -> push tag.
 
 .DESCRIPTION
-  Jalankan dari PC kantor, branch main, semua perubahan sudah di-commit.
-  Runner GitHub tidak bisa menjangkau server 67, jadi unggahnya dari sini.
+  Tag vX.Y.Z memicu GitHub Actions (.github/workflows/release.yml) yang
+  membangun APK, membuat GitHub Release, dan mendaftarkannya ke server sto-v2.
+  Tidak butuh SSH. Jalankan dari branch main, semua perubahan sudah di-commit.
 
-  Semua akses diperiksa SEBELUM ada yang dikirim, dan test + build selesai
-  sebelum push. Bila gagal di tengah, jalankan ulang perintah yang sama dengan
-  -Version (versi yang gagal): langkah yang sudah selesai dilewati.
-
-  Butuh: flutter, gh (sudah login), SSH ke server, android/key.properties.
+  Butuh: flutter, git push ke GitHub, gh (sudah login).
 
 .EXAMPLE
   .\scripts\rilis.ps1 -Naik patch -Notes "- Login lebih stabil" -Optional
@@ -31,11 +28,9 @@ param(
     [Parameter(Mandatory)][string]$Notes,
     # Boleh ditunda. Tanpa ini update WAJIB: semua handheld terkunci sampai diperbarui.
     [switch]$Optional,
-    [int]$MinBuild = 1,
     # Lewati pertanyaan konfirmasi.
     [switch]$Ya,
     [switch]$DryRun,
-    [string]$Server = 'root@192.168.10.67',
     [string]$Repo = 'efrino/sto'
 )
 
@@ -83,63 +78,57 @@ $kotor = @(git status --porcelain | Where-Object { $_.Substring(3) -ne 'pubspec.
 if ($kotor.Count) { Fail "Ada $($kotor.Count) berkas belum di-commit. Commit atau stash dulu." }
 if (@(git diff HEAD --numstat -- pubspec.yaml | Where-Object { $_ -notmatch '^1\t1\t' }).Count) { Fail 'pubspec.yaml berubah lebih dari baris versi. Commit dulu.' }
 if ((git rev-parse --abbrev-ref HEAD) -ne 'main') { Fail 'Jalankan dari branch main.' }
-if (-not (Test-Path 'android/key.properties')) { Fail 'android/key.properties tidak ada; lihat android/key.properties.example.' }
 git fetch -q origin
 if ($LASTEXITCODE -ne 0) { Fail 'git fetch gagal.' }
 if ([int](git rev-list --count HEAD..origin/main) -gt 0) { Fail 'main tertinggal dari origin/main. git pull dulu.' }
 if (-not (Test-Perintah { gh auth status })) { Fail 'gh belum login (gh auth login).' }
 
-$sudahRilis = Test-Perintah { gh release view $Tag -R $Repo }
-if (-not $sudahRilis -and (git ls-remote --tags origin "refs/tags/$Tag")) { Fail "Tag $Tag sudah ada tanpa GitHub Release. Pakai versi lebih tinggi." }
-
-# Tanpa pengalihan: peringatan host key dan permintaan sandi harus terlihat.
-if (-not $DryRun) {
-    ssh $Server 'true'
-    if ($LASTEXITCODE -ne 0) { Fail "SSH ke $Server gagal; belum ada yang dirilis. Bila host key berubah, pastikan dulu ke pengelola server." }
+if (git ls-remote --tags origin "refs/tags/$Tag") { Fail "Tag $Tag sudah ada. Gagal di tengah? Jalankan ulang: gh workflow run release.yml -R $Repo --ref $Tag" }
+if (Test-Perintah { git rev-parse -q --verify "refs/tags/$Tag" }) { Fail "Tag $Tag ada di PC ini tetapi belum di-push. Hapus dulu: git tag -d $Tag" }
+$secret = @(gh secret list -R $Repo --json name --jq '.[].name')
+$kurang = @('ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'RELEASE_HOOK_TOKEN' | Where-Object { $_ -notin $secret })
+if ($kurang.Count) {
+    $pesan = "Secret GitHub belum diisi: $($kurang -join ', '). Lihat docs/RILIS.md."
+    if ($DryRun) { Write-Host $pesan -ForegroundColor Yellow } else { Fail $pesan }
 }
 
-$mode = if ($Optional) { "opsional (min build $MinBuild)" } else { 'WAJIB - handheld di jaringan pabrik terkunci sampai diperbarui' }
+$mode = if ($Optional) { 'opsional, boleh ditunda' } else { 'WAJIB - semua handheld terkunci sampai diperbarui' }
 $commit = @(git log --oneline origin/main..HEAD)
 Write-Host "Versi    : $sekarang -> $Version (build $Code)"
 Write-Host "Update   : $mode"
 Write-Host "Catatan  : $Notes"
 Write-Host "Push     : $($commit.Count) commit lokal ke origin/main ($Repo)"
 $commit | ForEach-Object { Write-Host "           $_" }
-Write-Host "Unggah ke: $Server"
-if ($sudahRilis) { Write-Host "GitHub Release $Tag sudah ada: hanya diunggah ke server." -ForegroundColor Yellow }
 if ($DryRun) { Write-Host 'DryRun: berhenti di sini, tidak ada yang berubah.' -ForegroundColor Yellow; exit 0 }
 if (-not $Ya -and (Read-Host "Ketik $Tag untuk melanjutkan") -ne $Tag) { Fail 'Dibatalkan.' }
 
-$terbit = @{ Tag = $Tag; Server = $Server; Repo = $Repo; MinBuild = $MinBuild; Optional = $Optional }
-if (-not $sudahRilis) {
-    if ($Version -ne $diBerkas) {
-        & "$PSScriptRoot/release.ps1" -SetVersion $Version
-        if ($LASTEXITCODE -ne 0) { Fail 'Gagal mengubah pubspec.yaml.' }
-    }
-    & "$PSScriptRoot/release.ps1" -BuildOnly -Notes $Notes
-    if ($LASTEXITCODE -ne 0) { Fail 'Test atau build gagal; belum ada yang dikirim.' }
-
-    Step 'Commit versi dan push'
-    if (git status --porcelain -- pubspec.yaml) {
-        git commit -q -m "chore: rilis $Version" -- pubspec.yaml
-        if ($LASTEXITCODE -ne 0) { Fail 'git commit gagal.' }
-    }
-    git push -q origin main
-    if ($LASTEXITCODE -ne 0) { Fail 'git push gagal.' }
-
-    # Tag dibuat bersama Release, bukan di-push lebih dulu: workflow release.yml
-    # lalu menemukan Release-nya sudah ada dan tidak membangun ulang.
-    Step "Tag dan GitHub Release $Tag"
-    $sha = git rev-parse HEAD
-    $apk = "build/release/sto-$Version-$Code.apk"
-    $catatan = 'build/release/catatan.md'
-    [IO.File]::WriteAllText("$Root/$catatan", $Notes, (New-Object Text.UTF8Encoding $false))
-    gh release create $Tag $apk "${apk}x" build/release/version.json -R $Repo --target $sha --title "STO $Version (build $Code)" --notes-file $catatan
-    if ($LASTEXITCODE -ne 0) { Fail 'Gagal membuat GitHub Release; server belum disentuh.' }
-    git fetch -q origin --tags
-    $terbit.Lokal = $true
+if ($Version -ne $diBerkas) {
+    & "$PSScriptRoot/release.ps1" -SetVersion $Version
+    if ($LASTEXITCODE -ne 0) { Fail 'Gagal mengubah pubspec.yaml.' }
 }
 
-& "$PSScriptRoot/publish-release.ps1" @terbit
-if ($LASTEXITCODE -ne 0) { Fail "GitHub Release sudah ada, server belum. Ulangi: .\scripts\rilis.ps1 -Version $Version dengan opsi yang sama." }
-Write-Host "`nSelesai: STO $Version dirilis. https://github.com/$Repo/releases/tag/$Tag" -ForegroundColor Green
+Step 'Test'
+flutter test
+if ($LASTEXITCODE -ne 0) { Fail 'Test gagal; belum ada yang dikirim.' }
+
+Step 'Commit versi, push, dan tag'
+if (git status --porcelain -- pubspec.yaml) {
+    git commit -q -m "chore: rilis $Version" -- pubspec.yaml
+    if ($LASTEXITCODE -ne 0) { Fail 'git commit gagal.' }
+}
+git push -q origin main
+if ($LASTEXITCODE -ne 0) { Fail 'git push gagal; tag belum dibuat.' }
+
+# Catatan lewat berkas: baris baru dan tanda kutip tidak rusak di PowerShell 5.1.
+$catatan = Join-Path ([IO.Path]::GetTempPath()) "sto-$Tag.txt"
+$isi = if ($Optional) { "[opsional]`n$Notes" } else { $Notes }
+[IO.File]::WriteAllText($catatan, $isi, (New-Object Text.UTF8Encoding $false))
+git tag -a $Tag -F $catatan --cleanup=verbatim
+$gagal = ($LASTEXITCODE -ne 0)
+Remove-Item $catatan
+if ($gagal) { Fail 'git tag gagal.' }
+git push -q origin $Tag
+if ($LASTEXITCODE -ne 0) { Fail "Push tag gagal. Ulangi: git push origin $Tag" }
+
+Write-Host "`nTag $Tag terkirim. GitHub Actions membangun dan mendaftarkannya ke server." -ForegroundColor Green
+Write-Host "Pantau: https://github.com/$Repo/actions" -ForegroundColor Green
