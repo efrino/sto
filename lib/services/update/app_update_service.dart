@@ -13,7 +13,7 @@ import 'package:path_provider/path_provider.dart';
 /// `--dart-define=APP_VERSION_URL=https://host/apk/sto/version.json`
 const _manifestKhusus = String.fromEnvironment('APP_VERSION_URL');
 const _manifestBawaan =
-    'http://192.168.10.67/majsf_rest_api/upload/apk/sto/version.json';
+    'https://mspin.newarmada.biz/sto-v2/apk/sto/version.json';
 
 /// Isi `version.json`. Bentuknya sama dengan MIMS dan GR Scanner, boleh
 /// dibungkus `{ "status": true, "data": { ... } }`.

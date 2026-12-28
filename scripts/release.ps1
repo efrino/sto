@@ -5,8 +5,8 @@
 .DESCRIPTION
   Langkah sama dengan .github/workflows/release.yml:
   test -> build APK bertanda tangan -> .apkx + version.json di build/release/
-  -> GitHub Release (sekaligus membuat tag). Setelah itu unggah ke server update
-  dengan scripts/publish-release.ps1.
+  -> GitHub Release (sekaligus membuat tag). Tag itu memicu workflow, yang lalu
+  hanya mendaftarkan rilis ke server.
   Butuh: flutter, gh (sudah login), android/key.properties + keystore release.
   Versi diambil dari pubspec.yaml; ubah dulu dengan -SetVersion lalu commit.
 
@@ -32,7 +32,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Repo = 'efrino/sto'
-$BaseUrl = 'http://192.168.10.67/majsf_rest_api/upload/apk/sto'
+$BaseUrl = 'https://mspin.newarmada.biz/sto-v2/apk/sto'
 $XorKey = 90
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
@@ -124,7 +124,7 @@ $json = [ordered]@{
 # UTF-8 tanpa BOM: BOM membuat jsonDecode di aplikasi gagal.
 [IO.File]::WriteAllText("$Root/$dir/version.json", $json, (New-Object Text.UTF8Encoding $false))
 if ($BuildOnly) {
-    Write-Host "Unggah ke server update: .\scripts\publish-release.ps1 -Tag $Tag -Lokal" -ForegroundColor Green
+    Write-Host "Hasil di $dir. Tidak ada yang dikirim." -ForegroundColor Green
     exit 0
 }
 
@@ -133,4 +133,4 @@ gh release create $Tag $out "$out`x" "$dir/version.json" -R $Repo --target main 
 if ($LASTEXITCODE -ne 0) { Fail 'Gagal membuat GitHub Release.' }
 git fetch -q origin --tags
 Write-Host "`nSelesai: https://github.com/$Repo/releases/tag/$Tag" -ForegroundColor Green
-Write-Host "Unggah ke server update: .\scripts\publish-release.ps1 -Tag $Tag" -ForegroundColor Green
+Write-Host "Pendaftaran ke server: gh run list -R $Repo --workflow release.yml" -ForegroundColor Green

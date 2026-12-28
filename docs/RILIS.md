@@ -24,33 +24,38 @@ menghapus antrean kiriman yang belum sampai server.
 
 ## Tiap rilis: satu perintah
 
-Dari PC kantor, branch `main`, semua perubahan sudah di-commit:
+Dari branch `main`, semua perubahan sudah di-commit:
 
 ```powershell
 .\scripts\rilis.ps1 -Naik patch -Notes "- Login lebih stabil" -Optional
 ```
 
-Urutannya: periksa akses GitHub dan SSH, naikkan versi, test, build, commit dan
-push, tag + GitHub Release, unggah ke server 67, cek manifest. Tidak ada yang
-dikirim sebelum test dan build lulus. Skrip meminta Anda mengetik tag-nya dulu.
+Skrip menaikkan versi, menjalankan test, commit, push, lalu push tag. Sisanya
+dikerjakan GitHub Actions, tanpa SSH:
+
+1. Test, build APK bertanda tangan, GitHub Release.
+2. Actions memanggil `POST https://mspin.newarmada.biz/sto-v2/api/app/release-hook`.
+3. Server sto-v2 mengunduh APK dari GitHub, mencocokkan ukuran, sha256, nama paket
+   dan versinya, lalu menaruhnya di folder `public/apk/sto`.
+4. Handheld ditawari update.
 
 | Opsi | Arti |
 |---|---|
 | `-Naik patch` / `minor` / `major` | naikkan versi otomatis |
-| `-Version 1.2.0` | versi pasti; dipakai juga untuk mengulang rilis yang gagal |
+| `-Version 1.2.0` | versi pasti |
 | `-Optional` | boleh ditunda; tanpa ini update **wajib** dan handheld terkunci |
 | `-DryRun` | tampilkan rencana saja |
 | `-Ya` | lewati konfirmasi |
 
-Bila unggah ke server gagal setelah GitHub Release jadi, ulangi dengan `-Version`
-yang sama: skrip hanya mengunggah ulang. Bila SSH memperingatkan host key berubah,
-cocokkan sidik jarinya dengan pengelola server sebelum menghapus kunci lama.
+GitHub Release sudah jadi tetapi pendaftaran ke server gagal? Daftarkan ulang saja:
 
-## Lewat tag manual (GitHub Actions)
+```powershell
+gh workflow run release.yml -R efrino/sto --ref v1.2.1
+```
 
-Butuh secrets di bawah. Unggah ke server tetap dari PC kantor, karena GitHub tidak
-bisa menjangkau server 67. Runner sendiri di PC kantor sengaja tidak dipakai:
-repo ini publik, sehingga pull request orang luar bisa menjalankan kode di sana.
+## Lewat tag manual
+
+Baris pertama `[opsional]` pada pesan tag membuat update boleh ditunda.
 
 ```powershell
 .\scripts\release.ps1 -SetVersion 1.2.1
@@ -82,35 +87,36 @@ lama dengan versi lebih tinggi, karena Android tidak bisa turun versi.
 | `ANDROID_KEYSTORE_PASSWORD` | `storePassword` |
 | `ANDROID_KEY_PASSWORD` | `keyPassword`; boleh kosong bila sama dengan `storePassword` |
 | `ANDROID_KEY_ALIAS` | `keyAlias` |
+| `RELEASE_HOOK_TOKEN` | sama dengan `RELEASE_HOOK_TOKEN` di `.env` sto-v2 |
 
 Nilainya ada di `android/key.properties` pada PC rilis. Jangan ditulis di repo
 maupun chat. Kunci harus sama dengan APK yang sudah terpasang; kunci lain membuat
 pembaruan ditolak dan ANDROID_ID (pemasangan NIK) berubah.
 
+## Server sto-v2 (sekali saja)
+
+1. Pasang `AppRelease.php`, `ApkInfo.php`, dan rute `api/app/release-hook`.
+2. Buat folder `public/apk/sto` yang bisa ditulisi user web server.
+3. Isi `RELEASE_HOOK_TOKEN` di `.env` dengan teks acak panjang, sama dengan secret
+   GitHub. Kosong berarti hook mati.
+4. PHP perlu ekstensi `curl` dan `zip`, dan server harus bisa membuka `github.com`.
+
 ## Update otomatis
 
-Aplikasi membaca `http://192.168.10.67/majsf_rest_api/upload/apk/sto/version.json`
+Aplikasi membaca `https://mspin.newarmada.biz/sto-v2/apk/sto/version.json`
 saat dibuka, saat kembali ke depan, dan tiap 15 menit (bisa diganti saat build:
 `--dart-define=APP_VERSION_URL=...`).
 
 - build terpasang < `min_version_code`: **Update Wajib**, aplikasi terkunci.
 - build terpasang < `version_code`: **Versi Baru Tersedia**, bisa "Nanti".
-- manifest tidak terjangkau: aplikasi tetap jalan. Handheld di luar jaringan
-  pabrik tidak ditawari update.
+- manifest tidak terjangkau: aplikasi tetap jalan.
 
 APK diunduh sebagai `.apkx` (APK yang di-XOR), karena inspeksi jaringan kantor
 memotong unduhan APK apa adanya. Aplikasi membaliknya lalu mencocokkan ukuran dan
 sha256. Admin bisa memicu lewat Setting > Cek pembaruan.
 
-GitHub tidak bisa menjangkau server itu, jadi unggah dari PC kantor (butuh SSH):
-
-```powershell
-.\scripts\publish-release.ps1 -Tag v1.2.1             # update wajib
-.\scripts\publish-release.ps1 -Tag v1.2.1 -Optional   # boleh ditunda
-.\scripts\publish-release.ps1 -Tag v1.2.1 -Lokal      # dari build/release, bukan GitHub
-```
-
 Update wajib mengunci semua handheld yang terhubung dalam 15 menit. Saat event STO
 berjalan, pakai `-Optional` atau tunggu selesai.
 
-Versi sebelum 1.2.0 belum punya fitur ini: pasang 1.2.0 manual sekali.
+Versi sebelum 1.2.0 belum punya fitur ini: pasang manual sekali. Begitu juga APK uji
+1.2.0 tanggal 28 Desember 2026, karena masih membaca alamat server 67.

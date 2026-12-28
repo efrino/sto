@@ -6,22 +6,26 @@
 #                 MINOR dan PATCH maksimal 99.
 # - `version:` di pubspec.yaml harus sama dengan tag (lihat docs/RILIS.md).
 # - Catatan rilis = pesan annotated tag, atau commit feat:/fix: sejak tag sebelumnya.
-# - Hasil: GitHub Release berisi APK, .apkx (APK ber-XOR) dan version.json (update WAJIB).
+# - Update WAJIB, kecuali baris pertama pesan tag berisi [opsional].
+# - Hasil: GitHub Release berisi APK, .apkx (APK ber-XOR) dan version.json, lalu server
+#   sto-v2 diminta mengunduhnya sendiri (tanpa SSH) ke public/apk/sto.
 #
-# Server update (192.168.10.67) hanya ada di LAN pabrik. Setelah workflow hijau, unggah
-# dari PC kantor:  .\scripts\publish-release.ps1 -Tag v1.2.0
+# Hanya pendaftaran ke server yang gagal: jalankan ulang job "daftarkan", atau
+#   gh workflow run release.yml --ref v1.2.0
 #
 # Secrets (Settings -> Secrets and variables -> Actions):
 #   ANDROID_KEYSTORE_BASE64   isi berkas .jks dalam base64
 #   ANDROID_KEYSTORE_PASSWORD storePassword
 #   ANDROID_KEY_PASSWORD      keyPassword (kosongkan bila sama dengan storePassword)
 #   ANDROID_KEY_ALIAS         keyAlias
+#   RELEASE_HOOK_TOKEN        sama dengan RELEASE_HOOK_TOKEN di .env sto-v2
 
 name: Release APK
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -31,7 +35,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BASE_URL: http://192.168.10.67/majsf_rest_api/upload/apk/sto
+  BASE_URL: https://mspin.newarmada.biz/sto-v2/apk/sto
+  HOOK_URL: https://mspin.newarmada.biz/sto-v2/api/app/release-hook
   XOR_KEY: '90'
 
 jobs:
@@ -45,9 +50,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "::error::Jalankan dari tag, contoh: gh workflow run release.yml --ref v1.2.0"; exit 1
+          fi
           # Release bisa sudah dibuat scripts/release.ps1.
           if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $GITHUB_REF_NAME sudah ada, rilis dilewati."
+            echo "Release $GITHUB_REF_NAME sudah ada, build dilewati."
             echo "exists=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -93,6 +101,14 @@ jobs:
               | sed -E 's/^[a-zA-Z]+(\([^)]*\))?!?:[[:space:]]*//' \
               | awk 'NR <= 10 { print "- " toupper(substr($0,1,1)) substr($0,2) }')
           fi
+          MIN=$CODE
+          if printf '%s\n' "$NOTES" | head -1 | grep -qi '\[opsional\]'; then
+            NOTES=$(printf '%s\n' "$NOTES" | sed '1s/\[[Oo][Pp][Ss][Ii][Oo][Nn][Aa][Ll]\][[:space:]]*//' | sed -e '/./,$!d')
+            # Batas wajib dari rilis sebelumnya tetap berlaku.
+            MIN=$(curl -sf --max-time 20 "$BASE_URL/version.json" | jq -r '.min_version_code // 1' || true)
+            [[ "$MIN" =~ ^[0-9]+$ ]] || MIN=1
+          fi
+          echo "min=$MIN" >> "$GITHUB_OUTPUT"
           [ -z "$NOTES" ] && NOTES="Perbaikan dan peningkatan stabilitas aplikasi."
           { echo "notes<<__END__"; echo "$NOTES"; echo "__END__"; } >> "$GITHUB_OUTPUT"
           echo "Versi $NAME (build $CODE)"
@@ -146,10 +162,10 @@ jobs:
           python3 -c "import sys; k=int(sys.argv[3]); t=bytes(b ^ k for b in range(256)); open(sys.argv[2],'wb').write(open(sys.argv[1],'rb').read().translate(t))" \
             "$FILE" "${FILE}x" "$XOR_KEY"
           SHA=$(sha256sum "$FILE" | cut -d' ' -f1); SIZE=$(stat -c %s "$FILE")
-          jq -n --argjson code "${{ steps.ver.outputs.code }}" --arg name "${{ steps.ver.outputs.name }}" \
+          jq -n --argjson min "${{ steps.ver.outputs.min }}" --argjson code "${{ steps.ver.outputs.code }}" --arg name "${{ steps.ver.outputs.name }}" \
                 --arg url "$BASE_URL/${FILE}x" --argjson size "$SIZE" --arg sha "$SHA" --argjson key "$XOR_KEY" \
                 --arg notes "$NOTES" --arg at "$(TZ=Asia/Jakarta date '+%Y-%m-%d %H:%M:%S')" --arg tag "$GITHUB_REF_NAME" \
-            '{version_code:$code, version_name:$name, min_version_code:$code, apk_url:$url, apk_size:$size,
+            '{version_code:$code, version_name:$name, min_version_code:$min, apk_url:$url, apk_size:$size,
               apk_sha256:$sha, apk_encoding:"xor", apk_xor_key:$key, release_notes:$notes, released_at:$at, tag:$tag}' \
             > version.json
           cat version.json
@@ -167,3 +183,31 @@ jobs:
       - name: Bersihkan keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks" android/key.properties
+
+  daftarkan:
+    needs: [check, release]
+    if: ${{ !cancelled() && needs.check.result == 'success' && (needs.release.result == 'success' || needs.check.outputs.exists == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Daftarkan ke server
+        env:
+          HOOK_TOKEN: ${{ secrets.RELEASE_HOOK_TOKEN }}
+        run: |
+          if [ -z "$HOOK_TOKEN" ]; then echo "::error::Secret RELEASE_HOOK_TOKEN belum diisi"; exit 1; fi
+          # Server mengunduh APK dari GitHub; proxy bisa memutus respons lebih dulu,
+          # jadi hasil akhirnya dipastikan lewat version.json.
+          HTTP=$(curl -sS --max-time 120 -X POST "$HOOK_URL" \
+            -H "Content-Type: application/json" -H "X-Release-Token: $HOOK_TOKEN" \
+            -d "{\"tag\":\"$GITHUB_REF_NAME\"}" -o respons.txt -w '%{http_code}' || true)
+          echo "HTTP $HTTP"; head -c 500 respons.txt 2>/dev/null || true; echo
+          case "$HTTP" in
+            401|404|409|422|500) echo "::error::Server menolak rilis (HTTP $HTTP)"; exit 1 ;;
+          esac
+          for i in $(seq 1 20); do
+            GOT=$(curl -s --max-time 15 "$BASE_URL/version.json?t=$(date +%s)" | jq -r '.tag // empty' 2>/dev/null || true)
+            if [ "$GOT" = "$GITHUB_REF_NAME" ]; then echo "Server sudah memakai $GOT"; exit 0; fi
+            echo "Menunggu server ($i/20), sekarang: ${GOT:-belum ada}"; sleep 15
+          done
+          echo "::error::Server belum memasang $GITHUB_REF_NAME. Cek writable/logs sto-v2."
+          exit 1
