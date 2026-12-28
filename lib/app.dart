@@ -23,6 +23,7 @@ import 'features/settings/admin_users_page.dart';
 import 'features/settings/printer_setup_page.dart';
 import 'features/settings/settings_page.dart';
 import 'features/splash/splash_page.dart';
+import 'services/update/app_update_service.dart';
 import 'state/admin_provider.dart';
 import 'state/cancel_provider.dart';
 import 'state/count_provider.dart';
@@ -129,7 +130,20 @@ class StoPrepApp extends StatelessWidget {
         title: AppConfig.appName,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.light,
-        builder: (_, child) => UpdateGate(child: child!),
+        builder: (context, child) => UpdateGate(
+          service: AppUpdateService(
+            identitas: () async {
+              final nik = context.read<SessionProvider>().user?.nik ?? '';
+              final d = await deps.deviceRepository.identityService.load();
+              return {
+                'device_id': d.deviceId,
+                'device_model': d.model,
+                'nik': nik,
+              };
+            },
+          ),
+          child: child!,
+        ),
         initialRoute: AppRoutes.splash,
         routes: {
           AppRoutes.splash: (_) => const SplashPage(),

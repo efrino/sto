@@ -69,6 +69,39 @@ void main() {
     });
   });
 
+  group('Laporan versi', () {
+    Future<List<http.Request>> kirim({int statusLapor = 200}) async {
+      final masuk = <http.Request>[];
+      final hasil = await AppUpdateService(
+        client: () => MockClient((r) async {
+          masuk.add(r);
+          return r.method == 'GET'
+              ? http.Response(jsonEncode(manifest()), 200)
+              : http.Response('{}', statusLapor);
+        }),
+        identitas: () async => {'device_id': 'abc12345', 'nik': 'M.1'},
+      ).check();
+      await pumpEventQueue();
+      expect(hasil?.kind, UpdateKind.required);
+      return masuk;
+    }
+
+    test('dikirim ke server manifest beserta build terpasang', () async {
+      final lapor = (await kirim()).last;
+      expect(lapor.method, 'POST');
+      expect(lapor.url.path, '/sto-v2/api/app/device');
+      expect(jsonDecode(lapor.body), {
+        'device_id': 'abc12345',
+        'nik': 'M.1',
+        'version_code': 10200,
+        'version_name': '1.2.0',
+      });
+    });
+    test('server lama yang belum punya endpoint tidak berpengaruh', () async {
+      expect(await kirim(statusLapor: 404), hasLength(2));
+    });
+  });
+
   group('Unduhan', () {
     late Directory dir;
     setUp(() => dir = Directory.systemTemp.createTempSync('sto_update'));

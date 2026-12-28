@@ -82,6 +82,7 @@ class AppUpdateService {
   AppUpdateService({
     http.Client Function()? client,
     Future<Directory> Function()? tempDir,
+    this.identitas,
   })  : _client = client ?? http.Client.new,
         _tempDir = tempDir ?? getTemporaryDirectory;
 
@@ -89,6 +90,11 @@ class AppUpdateService {
 
   final http.Client Function() _client;
   final Future<Directory> Function() _tempDir;
+
+  /// `device_id`, `device_model`, dan `nik` perangkat ini. Bila diisi, tiap
+  /// cek update juga melaporkan versi terpasang ke server, supaya halaman
+  /// Rilis Aplikasi di MIMS tahu handheld mana yang masih memakai versi lama.
+  final Future<Map<String, String>> Function()? identitas;
   DateTime? _lastCheck;
 
   List<String> get _manifests => {
@@ -131,6 +137,7 @@ class AppUpdateService {
                 : UpdateKind.none;
         debugPrint('[AppUpdate] terpasang=$installed '
             'terbaru=${latest.versionCode} min=${latest.minVersionCode} $kind');
+        unawaited(_lapor(url, installed, pkg.version));
         return UpdateCheckResult(kind, pkg.version, latest);
       } catch (e) {
         debugPrint('[AppUpdate] manifest $url gagal: $e');
@@ -140,6 +147,34 @@ class AppUpdateService {
     }
     _lastCheck = null;
     return null;
+  }
+
+  /// Gagal melapor tidak pernah mengganggu operator, cukup dicoba lagi pada
+  /// cek berikutnya.
+  Future<void> _lapor(String manifest, int build, String versi) async {
+    final ambil = identitas;
+    const akhiran = 'apk/sto/version.json';
+    if (ambil == null || !manifest.endsWith(akhiran)) return;
+    final akar = manifest.substring(0, manifest.length - akhiran.length);
+    final client = _client();
+    try {
+      final res = await client
+          .post(
+            Uri.parse('${akar}api/app/device'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              ...await ambil(),
+              'version_code': build,
+              'version_name': versi,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+      debugPrint('[AppUpdate] lapor versi: HTTP ${res.statusCode}');
+    } catch (e) {
+      debugPrint('[AppUpdate] lapor versi gagal: $e');
+    } finally {
+      client.close();
+    }
   }
 
   /// Mengunduh APK dari sumber pertama yang berhasil, lalu mencocokkan ukuran
