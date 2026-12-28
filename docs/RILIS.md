@@ -101,6 +101,26 @@ pembaruan ditolak dan ANDROID_ID (pemasangan NIK) berubah.
    GitHub. Kosong berarti hook mati.
 4. PHP perlu ekstensi `curl` dan `zip`, dan server harus bisa membuka `github.com`.
 
+## Mengelola rilis dari MIMS
+
+Menu **Admin > STO > Rilis Aplikasi** (backend `api/app/cms` di sto-v2 mspin):
+
+- melihat versi production dan versi yang terpasang di tiap handheld (30 hari);
+- mengunggah APK release tanpa GitHub. APK diperiksa: package, tanda tangan
+  keystore rilis, dan build harus lebih besar dari versi terakhir;
+- mengubah versi tertua yang boleh dipakai, menonaktifkan versi bermasalah;
+- membagikan `https://mspin.newarmada.biz/sto-v2/app/download` lewat QR/WhatsApp;
+- mengirim pengumuman ke menu Pesan semua operator.
+
+Rilis lewat tag GitHub otomatis masuk ke daftar yang sama. APK yang diunggah dari
+MIMS tidak dibuatkan GitHub Release dan tag, jadi naikkan juga versi di
+`pubspec.yaml` supaya rilis berikutnya tidak memakai nomor yang sama.
+
+Server perlu `docs/sql/2026-12-28_rilis_aplikasi.sql` (repo sto-v2) dijalankan di
+`majsf_sto`, dan `FONNTE_TOKEN` di `.env` bila WhatsApp otomatis dipakai.
+
+Handheld melaporkan versinya tiap cek update, mulai rilis setelah 1.2.1.
+
 ## Update otomatis
 
 Aplikasi membaca `https://mspin.newarmada.biz/sto-v2/apk/sto/version.json`
