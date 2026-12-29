@@ -14,6 +14,10 @@ class NotifProvider extends ChangeNotifier {
   bool _memuat = false;
   bool _gagal = false;
 
+  /// Pencatatan "dibaca" yang sedang berjalan, dan sudah berapa kali diminta.
+  Future<void> _mencatat = Future.value();
+  int _catatan = 0;
+
   List<AppNotif> get daftar => _daftar;
   bool get memuat => _memuat;
 
@@ -32,7 +36,14 @@ class NotifProvider extends ChangeNotifier {
     notifyListeners();
     List<AppNotif>? baru;
     try {
-      baru = await _api.daftar(nik);
+      // Daftar yang diambil sebelum server selesai mencatat masih berisi
+      // "belum dibaca" dan akan memunculkan lagi titiknya.
+      int catatan;
+      do {
+        catatan = _catatan;
+        await _mencatat;
+        baru = await _api.daftar(nik);
+      } while (catatan != _catatan && nik == _nik);
     } catch (e) {
       debugPrint('[Notif] gagal memuat: $e');
     }
@@ -51,8 +62,14 @@ class NotifProvider extends ChangeNotifier {
       for (final n in _daftar) id == null || n.id == id ? n.sudahDibaca() : n,
     ];
     notifyListeners();
+    _catatan++;
+    final sebelumnya = _mencatat;
+    await (_mencatat = _catat(nik, id, sebelumnya));
+  }
+
+  Future<void> _catat(String nik, int? id, Future<void> sebelumnya) async {
     try {
-      await _api.tandaiDibaca(nik, id);
+      await Future.wait([sebelumnya, _api.tandaiDibaca(nik, id)]);
     } catch (e) {
       debugPrint('[Notif] gagal menandai dibaca: $e');
     }
