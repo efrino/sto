@@ -247,6 +247,30 @@ void main() {
     expect(notif.daftar, isEmpty);
   });
 
+  test('ditandai dibaca selagi daftar dimuat: tidak kembali belum dibaca',
+      () async {
+    final notif = NotifProvider(NotifApi(
+      client: MockClient((r) async {
+        if (r.method == 'POST') {
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+          server['M.1']!.first['read_at'] = '2026-12-29 10:00:00';
+          return http.Response(jsonEncode({'status': 'success'}), 200);
+        }
+        // Isi dibaca saat permintaan tiba, jawabannya sampai belakangan.
+        final isi = jsonEncode({'status': 'success', 'data': server['M.1']});
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        return http.Response(isi, 200);
+      }),
+    ));
+    await notif.muat('M.1');
+    expect(notif.belumDibaca, 1);
+    final sebelum = notif.muat('M.1');
+    final tanda = notif.tandaiDibaca('M.1', 7);
+    final sesudah = notif.muat('M.1');
+    await Future.wait([sebelum, tanda, sesudah]);
+    expect(notif.belumDibaca, 0);
+  });
+
   test('gagal memuat: daftar lama dipertahankan', () async {
     var hidup = true;
     final notif = NotifProvider(NotifApi(
