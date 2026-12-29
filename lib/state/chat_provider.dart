@@ -38,6 +38,7 @@ class ChatProvider extends ChangeNotifier with WidgetsBindingObserver {
   int _layarDaftar = 0;
   Timer? _denyut;
   bool _menjemput = false;
+  bool _lagi = false;
   bool _mengirim = false;
   bool _pengamat = false;
 
@@ -154,7 +155,13 @@ class ChatProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> segarkan() async {
     final nik = _nik;
-    if (nik == null || _menjemput) return;
+    if (nik == null) return;
+    // Jawaban yang sedang ditunggu bisa lebih tua dari kejadian yang memicu
+    // panggilan ini (pesan baru, baru dibaca), jadi ditanyakan sekali lagi.
+    if (_menjemput) {
+      _lagi = true;
+      return;
+    }
     _menjemput = true;
     try {
       final baru = await api.daftar();
@@ -172,12 +179,14 @@ class ChatProvider extends ChangeNotifier with WidgetsBindingObserver {
       _galat = '$e';
     } finally {
       _menjemput = false;
-      if (nik == _nik) {
-        _jadwalkan();
-        notifyListeners();
-      } else {
-        // User berganti selama menunggu: miliknya belum sempat dijemput.
+      // User berganti selama menunggu: miliknya belum sempat dijemput.
+      final ulang = _lagi || nik != _nik;
+      _lagi = false;
+      if (nik == _nik) notifyListeners();
+      if (ulang) {
         unawaited(segarkan());
+      } else {
+        _jadwalkan();
       }
     }
   }
@@ -197,6 +206,7 @@ class ChatProvider extends ChangeNotifier with WidgetsBindingObserver {
   void _tandaiTerbaca(Tujuan t, int ruang) {
     saatDibaca?.call(ruang);
     _daftar = [for (final p in _daftar) p.tujuan == t ? p.sudahDibaca() : p];
+    if (_menjemput) _lagi = true;
     notifyListeners();
   }
 
@@ -409,11 +419,11 @@ class RuangChat extends ChangeNotifier {
     }
     _menjemput = true;
     _denyut?.cancel();
+    final penuh = _penuh;
+    _penuh = false;
     try {
       // Setelah lama terputus, daftar pesan terhapus dari server tidak lagi
       // lengkap: percakapannya dimuat ulang seluruhnya.
-      final penuh = _penuh;
-      _penuh = false;
       final segar = termuat &&
           !penuh &&
           _berhasil != null &&
@@ -448,6 +458,8 @@ class RuangChat extends ChangeNotifier {
       unawaited(_tandaiDibaca());
       unawaited(_induk._kuras());
     } catch (e) {
+      // Celahnya belum tertutup: tetap dimuat penuh pada percobaan berikutnya.
+      _penuh = _penuh || penuh;
       galat = '$e';
       mengetik = false;
     } finally {

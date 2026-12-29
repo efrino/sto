@@ -42,6 +42,12 @@ class _Server {
   int sampai = 0;
   int belum = 0;
 
+  /// Sebanyak ini permintaan isi percakapan berikutnya gagal di jaringan.
+  int gagalIsi = 0;
+
+  /// Selama terisi, jawaban daftar percakapan tertahan di jalan.
+  Completer<void>? tahanDaftar;
+
   /// Dijalankan tepat sebelum pesan baru dicatat.
   void Function()? sebelumSimpan;
 
@@ -74,7 +80,7 @@ class _Server {
         : const <String, dynamic>{};
     switch (r.url.pathSegments.last) {
       case 'rooms':
-        return jawab({
+        final jawaban = jawab({
           'status': 'success',
           'data': [
             if (pesan.any((p) => p['room'] == 2))
@@ -86,7 +92,13 @@ class _Server {
             {'room': 1, 'umum': true, 'peer': null, 'last': null, 'unread': 0},
           ],
         });
+        await tahanDaftar?.future;
+        return jawaban;
       case 'messages':
+        if (gagalIsi > 0) {
+          gagalIsi--;
+          throw http.ClientException('putus');
+        }
         final ruang = q['umum'] == '1' || q['room'] == '1' ? 1 : 2;
         final sesudah = int.parse(q['after_id'] ?? '0');
         return jawab({
@@ -262,6 +274,53 @@ void main() {
       chat.kirim(e, isi: 'dua');
       await _tenang();
       expect([for (final p in r.pesan) p.isi], ['satu', 'dua']);
+      r.dispose();
+      chat.dispose();
+    });
+
+    test('celah tetap ditutup walau penjemputannya gagal berkali-kali',
+        () async {
+      server.tambah('E.9948', 'satu');
+      chat.ikutiUser('M.1');
+      await _tenang();
+      final r = RuangChat(chat, e);
+      await _tenang();
+      server.sebelumSimpan = () {
+        server.sebelumSimpan = null;
+        server.tambah('E.9948', 'dua');
+        server.gagalIsi = 2;
+      };
+      chat.kirim(e, isi: 'tiga');
+      await _tenang();
+      await r.jemput();
+      expect(server.gagalIsi, 0);
+      await r.jemput();
+      expect([for (final p in r.pesan) p.isi], ['satu', 'dua', 'tiga']);
+      r.dispose();
+      chat.dispose();
+    });
+
+    test('daftar yang diambil sebelum dibaca tidak memunculkan lagi angkanya',
+        () async {
+      server
+        ..tambah('E.9948', 'satu')
+        ..belum = 1;
+      chat.ikutiUser('M.1');
+      await _tenang();
+      final r = RuangChat(chat, e)..tampil = false;
+      await _tenang();
+      expect(chat.belumDibaca, 1);
+
+      server.tahanDaftar = Completer();
+      unawaited(chat.segarkan());
+      await _tenang();
+      r.tampil = true;
+      server.belum = 0;
+      await _tenang();
+      server.tahanDaftar!.complete();
+      server.tahanDaftar = null;
+      await _tenang();
+      expect(chat.belumDibaca, 0);
       r.dispose();
       chat.dispose();
     });
