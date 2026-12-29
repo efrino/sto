@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -6,7 +7,9 @@ import 'package:intl/date_symbol_data_local.dart';
 
 import 'app.dart';
 import 'core/di/dependencies.dart';
+import 'core/navigation/buka_notif.dart';
 import 'core/utils/pesan_galat.dart';
+import 'services/push/push_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -87,6 +90,10 @@ Future<void> main() async {
   }
 
   runApp(StoPrepApp(deps: deps));
+  unawaited(PushService.mulai(
+    saatDiketuk: BukaNotif.minta,
+    saatMasuk: BukaNotif.masuk,
+  ));
 }
 
 /// Ditampilkan hanya bila aplikasi tidak bisa menyiapkan dirinya sama sekali.

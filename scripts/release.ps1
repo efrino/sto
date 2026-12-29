@@ -63,6 +63,7 @@ if ($SetVersion) {
 
 Step 'Pemeriksaan awal'
 if ($Code -ne (Get-BuildCode $Version)) { Fail "Build di pubspec.yaml $Code, seharusnya $(Get-BuildCode $Version)." }
+if (-not (Test-Path 'android/app/google-services.json')) { Fail 'android/app/google-services.json tidak ada: push notification akan mati. Lihat docs/RILIS.md.' }
 if (-not (Test-Path 'android/key.properties')) { Fail 'android/key.properties tidak ada; lihat android/key.properties.example.' }
 $Tag = "v$Version"
 if (-not $BuildOnly) {

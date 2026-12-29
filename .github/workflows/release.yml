@@ -18,6 +18,7 @@
 #   ANDROID_KEYSTORE_PASSWORD storePassword
 #   ANDROID_KEY_PASSWORD      keyPassword (kosongkan bila sama dengan storePassword)
 #   ANDROID_KEY_ALIAS         keyAlias
+#   GOOGLE_SERVICES_JSON      isi android/app/google-services.json (Firebase)
 #   RELEASE_HOOK_TOKEN        sama dengan RELEASE_HOOK_TOKEN di .env sto-v2
 
 name: Release APK
@@ -130,7 +131,11 @@ jobs:
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
+          # Tanpa ini APK tetap jadi, tetapi push notification diam-diam mati.
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then echo "::error::Secret GOOGLE_SERVICES_JSON belum diisi"; exit 1; fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
           if [ -z "$KEYSTORE_B64" ]; then echo "::error::Secret ANDROID_KEYSTORE_BASE64 belum diisi"; exit 1; fi
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
           {
@@ -182,7 +187,7 @@ jobs:
 
       - name: Bersihkan keystore
         if: always()
-        run: rm -f "$RUNNER_TEMP/release.jks" android/key.properties
+        run: rm -f "$RUNNER_TEMP/release.jks" android/key.properties android/app/google-services.json
 
   daftarkan:
     needs: [check, release]

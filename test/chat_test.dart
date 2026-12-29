@@ -1,241 +1,400 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sto_prep/data/models/chat_message.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sto_prep/app.dart';
+import 'package:sto_prep/core/navigation/app_navigator.dart';
+import 'package:sto_prep/core/navigation/buka_notif.dart';
+import 'package:sto_prep/data/models/app_user.dart';
+import 'package:sto_prep/data/models/pesan.dart';
+import 'package:sto_prep/data/remote/pesan_api.dart';
+import 'package:sto_prep/features/chat/chat_page.dart';
+import 'package:sto_prep/features/chat/chat_widgets.dart';
+import 'package:sto_prep/state/chat_provider.dart';
+import 'package:sto_prep/state/session_provider.dart';
 
-/// Kotak pesan operator - admin.
-///
-/// Penjagaan spam yang sesungguhnya ada di server (aturan di aplikasi bisa
-/// dilewati dengan memanggil API langsung); yang diuji di sini bagian yang
-/// memang milik aplikasi: pembacaan respons dan penamaan utas.
+class _Sesi extends Fake with ChangeNotifier implements SessionProvider {
+  @override
+  AppUser? user = const AppUser(
+    nik: 'M.1',
+    name: 'Operator',
+    department: '',
+    section: '',
+    role: UserRole.operator,
+  );
+
+  @override
+  bool pinHarusGanti = false;
+}
+
+/// Tiruan api/app/chat: ruang 1 = Pengumuman, ruang 2 = M.1 dengan E.9948.
+class _Server {
+  final pesan = <Map<String, Object?>>[];
+  final permintaan = <http.Request>[];
+  bool putus = false;
+  (int, String)? tolak;
+  int dibaca = 0;
+  int sampai = 0;
+  int belum = 0;
+
+  /// Dijalankan tepat sebelum pesan baru dicatat.
+  void Function()? sebelumSimpan;
+
+  Map<String, Object?> tambah(String dari, String isi,
+      {int ruang = 2, String? clientId}) {
+    final p = {
+      'id': pesan.length + 1, 'room': ruang, 'from': dari, //
+      'client_id': clientId, 'body': isi, 'image_url': null,
+      'created_at': '2026-12-29 08:0${pesan.length % 10}:00',
+      'deleted': false, 'from_admin': dari == 'E.9948', 'reply': null,
+    };
+    pesan.add(p);
+    return p;
+  }
+
+  static const lawan = {
+    'nik': 'E.9948', 'admin': true, 'tim': '', 'online': true, //
+    'seen_at': '2026-12-29 08:00:00',
+  };
+
+  Future<http.Response> layani(http.Request r) async {
+    permintaan.add(r);
+    if (putus) throw http.ClientException('putus');
+    http.Response jawab(Map<String, Object?> j, [int kode = 200]) =>
+        http.Response(jsonEncode(j), kode,
+            headers: {'content-type': 'application/json; charset=utf-8'});
+    final q = r.url.queryParameters;
+    final b = r.method == 'POST'
+        ? jsonDecode(r.body) as Map<String, dynamic>
+        : const <String, dynamic>{};
+    switch (r.url.pathSegments.last) {
+      case 'rooms':
+        return jawab({
+          'status': 'success',
+          'data': [
+            if (pesan.any((p) => p['room'] == 2))
+              {
+                'room': 2, 'umum': false, 'peer': lawan, 'unread': belum, //
+                'last': pesan.lastWhere((p) => p['room'] == 2),
+                'typing': false, 'read_id': dibaca, 'deliver_id': sampai,
+              },
+            {'room': 1, 'umum': true, 'peer': null, 'last': null, 'unread': 0},
+          ],
+        });
+      case 'messages':
+        final ruang = q['umum'] == '1' || q['room'] == '1' ? 1 : 2;
+        final sesudah = int.parse(q['after_id'] ?? '0');
+        return jawab({
+          'status': 'success',
+          'room': pesan.isEmpty && ruang == 2 ? null : ruang,
+          'peer': ruang == 1 ? null : lawan,
+          'typing': false, 'read_id': dibaca, 'deliver_id': sampai, //
+          'deleted': <int>[],
+          'data': [
+            for (final p in pesan)
+              if (p['room'] == ruang && (p['id']! as int) > sesudah) p,
+          ],
+        });
+      case 'send':
+        if (tolak case (final kode, final sebab)) {
+          return jawab({'status': 'failed', 'message': sebab}, kode);
+        }
+        sebelumSimpan?.call();
+        final lama =
+            pesan.where((p) => p['client_id'] == b['client_id']).firstOrNull;
+        return jawab({
+          'status': 'success',
+          'data': lama ??
+              tambah('M.1', '${b['body']}',
+                  ruang: b['umum'] == 1 ? 1 : 2,
+                  clientId: b['client_id'] as String),
+        });
+      default:
+        return jawab({'status': 'success'});
+    }
+  }
+
+  Iterable<Map<String, dynamic>> badan(String path) => permintaan
+      .where((r) => r.url.pathSegments.last == path && r.method == 'POST')
+      .map((r) => jsonDecode(r.body) as Map<String, dynamic>);
+}
+
+Future<void> _tenang() => Future<void>.delayed(const Duration(milliseconds: 30));
+
 void main() {
-  group('NIK admin tidak ditampilkan', () {
-    // Login STO tidak memakai kata sandi - NIK saja sudah cukup untuk masuk.
-    // NIK admin yang terbaca operator berarti ia bisa masuk sebagai admin dan
-    // memberi izin apa pun kepada dirinya sendiri.
-    ChatMessage dari(String nik, {required bool admin}) => ChatMessage(
-          id: 3,
-          thread: 'A.10359',
-          fromNik: nik,
-          body: 'Sudah saya cek',
-          createdAt: DateTime(2026, 9, 8, 9),
-          dariAdmin: admin,
-        );
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const e = Tujuan.orang('E.9948');
+  late _Server server;
+  late ChatProvider chat;
 
-    test('pesan admin ditulis ADMIN, bukan NIK-nya', () {
-      final m = dari('F.9964', admin: true);
-      expect(m.namaTampil, 'ADMIN');
-      expect(m.namaTampil, isNot(contains('F.9964')));
+  ChatProvider buat() => ChatProvider(PesanApi(
+        () async => (nik: 'M.1', token: null, androidId: 'and-1'),
+        client: MockClient(server.layani),
+      ));
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    BukaNotif.reset();
+    server = _Server();
+    chat = buat();
+  });
+
+  group('kotak keluar', () {
+    test('jaringan putus: pesan disimpan, lalu dikirim ulang sekali saja',
+        () async {
+      server.putus = true;
+      chat.ikutiUser('M.1');
+      await _tenang();
+      chat.kirim(e, isi: '  halo  ');
+      await _tenang();
+      expect(chat.tundaUntuk(e).single.isi, 'halo');
+      expect(chat.tundaUntuk(e).single.galat, isNull);
+      chat.dispose();
+
+      // Aplikasi dibuka lagi setelah jaringan kembali.
+      server.putus = false;
+      final lagi = buat()..ikutiUser('M.1');
+      await _tenang();
+      expect(lagi.tunda, isEmpty);
+      expect(server.pesan.single['body'], 'halo');
+      expect({for (final b in server.badan('send')) b['client_id']},
+          hasLength(1));
+      lagi.dispose();
     });
 
-    test('NIK operator tetap ditampilkan apa adanya', () {
-      // Sesama operator memang perlu saling mengenali - dan NIK operator
-      // tidak membuka pintu apa pun yang belum ia punya.
-      expect(dari('E.9948', admin: false).namaTampil, 'E.9948');
+    test('pesan yang ditulis sebelum pemulihan tidak menimpa yang tersimpan',
+        () async {
+      server.putus = true;
+      chat.ikutiUser('M.1');
+      await _tenang();
+      chat.kirim(e, isi: 'lama');
+      await _tenang();
+      chat.dispose();
+      final lagi = buat()
+        ..ikutiUser('M.1')
+        ..kirim(e, isi: 'baru');
+      await _tenang();
+      lagi.dispose();
+      final akhir = buat()..ikutiUser('M.1');
+      await _tenang();
+      expect([for (final p in akhir.tunda) p.isi], ['lama', 'baru']);
+      akhir.dispose();
+    });
+
+    test('milik operator lain tidak ikut terkirim', () async {
+      server.putus = true;
+      chat.ikutiUser('M.1');
+      await _tenang();
+      chat.kirim(e, isi: 'rahasia');
+      await _tenang();
+      server.putus = false;
+      chat.ikutiUser('M.2');
+      await _tenang();
+      expect(chat.tunda, isEmpty);
+      expect(server.pesan, isEmpty);
+      chat.dispose();
+    });
+
+    test('ditolak server: alasannya ditampilkan dan tidak diulang sendiri',
+        () async {
+      server.tolak = (403, 'Akun ini dibisukan admin.');
+      chat.ikutiUser('M.1');
+      chat.kirim(e, isi: 'a');
+      await _tenang();
+      expect(chat.tunda.single.galat, 'Akun ini dibisukan admin.');
+      final n = server.badan('send').length;
+      await chat.segarkan();
+      await _tenang();
+      expect(server.badan('send'), hasLength(n));
+
+      server.tolak = null;
+      chat.ulangi(chat.tunda.single);
+      await _tenang();
+      expect(chat.tunda, isEmpty);
+      expect(server.pesan, hasLength(1));
+      chat.dispose();
+    });
+
+    test('terlalu cepat (429): menunggu, bukan gagal', () async {
+      server.tolak = (429, 'Tunggu sebentar.');
+      chat.ikutiUser('M.1');
+      chat.kirim(e, isi: 'a');
+      await _tenang();
+      expect(chat.tunda.single.galat, isNull);
+      chat.dispose();
     });
   });
 
-  group('Centang pesan', () {
-    ChatMessage pesan({
-      int id = 10,
-      String dari = 'E.9948',
-      bool broadcast = false,
-      KirimPesan kirim = KirimPesan.terkirim,
-    }) =>
-        ChatMessage(
-          id: id,
-          thread: 'A.10359',
-          fromNik: dari,
-          body: 'Tag IFPP sudah selesai',
-          createdAt: DateTime(2026, 9, 7, 2, 14),
-          broadcast: broadcast,
-          kirim: kirim,
-        );
-
-    test('pesan orang lain tidak diberi centang', () {
-      // Centang adalah kabar untuk pengirim; di sisi penerima tidak ada yang
-      // perlu dikabarkan.
-      final m = pesan(dari: 'A.10359');
-      expect(
-        m.keadaanKirim(nik: 'E.9948', dibacaSampai: 99),
-        KirimPesan.terkirim,
-      );
+  group('isi percakapan', () {
+    test('pesan lawan yang bernomor lebih kecil tidak terlewat', () async {
+      server.tambah('E.9948', 'satu');
+      chat.ikutiUser('M.1');
+      await _tenang();
+      final r = RuangChat(chat, e);
+      await _tenang();
+      // Lawan menulis tepat sebelum pesan kita dicatat server.
+      server.sebelumSimpan = () {
+        server.sebelumSimpan = null;
+        server.tambah('E.9948', 'dua');
+      };
+      chat.kirim(e, isi: 'tiga');
+      await _tenang();
+      expect([for (final p in r.pesan) p.isi], ['satu', 'dua', 'tiga']);
+      r.dispose();
+      chat.dispose();
     });
 
-    test('satu centang selama lawan bicara belum membaca sejauh itu', () {
-      final m = pesan(id: 12);
-      expect(
-        m.keadaanKirim(nik: 'E.9948', dibacaSampai: 11),
-        KirimPesan.terkirim,
-      );
+    test('percakapan kosong: pesan lawan yang mendahului juga tidak terlewat',
+        () async {
+      chat.ikutiUser('M.1');
+      await _tenang();
+      final r = RuangChat(chat, e);
+      await _tenang();
+      server.sebelumSimpan = () {
+        server.sebelumSimpan = null;
+        server.tambah('E.9948', 'satu');
+      };
+      chat.kirim(e, isi: 'dua');
+      await _tenang();
+      expect([for (final p in r.pesan) p.isi], ['satu', 'dua']);
+      r.dispose();
+      chat.dispose();
     });
 
-    test('dua centang begitu batas bacanya melewati pesan', () {
-      final m = pesan(id: 12);
-      expect(
-        m.keadaanKirim(nik: 'E.9948', dibacaSampai: 12),
-        KirimPesan.dibaca,
-      );
+    test('dibaca hanya selama layarnya terlihat', () async {
+      server.tambah('E.9948', 'satu');
+      chat.ikutiUser('M.1');
+      await _tenang();
+      final r = RuangChat(chat, e)..tampil = false;
+      await _tenang();
+      expect(server.badan('read'), isEmpty);
+      expect(chat.sedangDibuka(e), isFalse);
+      r.tampil = true;
+      await _tenang();
+      expect(server.badan('read').single, containsPair('last_id', 1));
+      expect(chat.sedangDibuka(const Tujuan.orang('e.9948')), isTrue);
+      r.dispose();
+      chat.dispose();
     });
 
-    test('pesan yang belum sampai server tetap bertanda jam', () {
-      // Nomornya sementara dan negatif, jadi batas baca berapa pun akan
-      // "melewatinya" - tanpa penjagaan ini, pesan yang belum terkirim
-      // justru tampil sudah dibaca.
-      final m = pesan(id: -1, kirim: KirimPesan.mengirim);
-      expect(
-        m.keadaanKirim(nik: 'E.9948', dibacaSampai: 15),
-        KirimPesan.mengirim,
-      );
+    test('perangkat dan token ikut di setiap permintaan', () async {
+      await PesanApi(
+        () async => (nik: 'E.9948', token: 'abc', androidId: 'and-9'),
+        client: MockClient(server.layani),
+      ).daftar();
+      final h = server.permintaan.single.headers;
+      expect(h['X-Android-Id'], 'and-9');
+      expect(h['Authorization'], 'Bearer abc');
     });
 
-    test('pengumuman tidak pernah bercentang dua', () {
-      // Pembacanya banyak; batas baca yang ada cuma milik satu orang, dan
-      // dua centang akan terbaca sebagai "sudah dibaca semua".
-      final m = pesan(id: 5, broadcast: true);
-      expect(
-        m.keadaanKirim(nik: 'E.9948', dibacaSampai: 99),
-        KirimPesan.terkirim,
-      );
-    });
-  });
-
-  group('Pembacaan pesan dari server', () {
-    test('pesan biasa terbaca lengkap', () {
-      final m = ChatMessage.fromServer({
-        'id': '12',
-        'thread': 'M.9276',
-        'from_nik': 'F.9964',
-        'body': 'Sudah saya cek, dicetak ulang ya',
-        'broadcast': 0,
-        'created_at': '2026-09-04 13:42:34',
-      });
-
-      expect(m.id, 12);
-      expect(m.fromNik, 'F.9964');
-      expect(m.broadcast, isFalse);
-      expect(m.createdAt.hour, 13);
-    });
-
-    test('pengumuman ditandai broadcast', () {
-      final m = ChatMessage.fromServer({
-        'id': 3,
-        'thread': 'BROADCAST',
-        'from_nik': 'F.9964',
-        'body': 'STO area IFPP mulai jam 13.00',
-        'broadcast': 1,
-        'created_at': '2026-09-04 13:45:00',
-      });
-
-      expect(m.broadcast, isTrue);
-      expect(m.thread, ChatThread.broadcastKey);
-    });
-
-    test('respons rusak tidak menjatuhkan layar', () {
-      // Baris tanpa waktu tetap dibaca - kehilangan satu pesan lebih baik
-      // daripada layar pesan yang mati seluruhnya.
-      final m = ChatMessage.fromServer({'id': 'x', 'body': 'halo'});
-
-      expect(m.id, 0);
-      expect(m.body, 'halo');
-      expect(m.createdAt, isNotNull);
+    test('status: sampai, dibaca', () {
+      final p = Pesan(id: 5, dari: 'M.1', waktu: DateTime(2026));
+      expect(p.status(dibaca: 4, sampai: 4), StatusKirim.terkirim);
+      expect(p.status(dibaca: 4, sampai: 5), StatusKirim.sampai);
+      expect(p.status(dibaca: 5, sampai: 5), StatusKirim.dibaca);
     });
   });
 
-  group('Penanda peran', () {
-    test('pesan dari admin ditandai, dari operator tidak', () {
-      ChatMessage dari(Object? flag) => ChatMessage.fromServer({
-            'id': 1,
-            'thread': 'M.9276',
-            'from_nik': 'F.9964',
-            'body': 'halo',
-            'from_admin': flag,
-            'created_at': '2026-09-04 13:00:00',
-          });
+  group('layar', () {
+    Future<void> pasang(WidgetTester t) async {
+      await t.pumpWidget(MultiProvider(
+        providers: [
+          ChangeNotifierProvider<SessionProvider>(create: (_) => _Sesi()),
+          ChangeNotifierProvider(create: (_) => chat..ikutiUser('M.1')),
+        ],
+        child: MaterialApp(
+          navigatorKey: AppNavigator.key,
+          routes: {
+            '/': (_) => const Scaffold(body: Text('beranda')),
+            AppRoutes.chat: (_) => const ChatPage(),
+          },
+        ),
+      ));
+      await t.pump(const Duration(milliseconds: 50));
+    }
 
-      expect(dari(1).dariAdmin, isTrue);
-      expect(dari('1').dariAdmin, isTrue);
-      expect(dari(0).dariAdmin, isFalse);
-      // Baris lama tanpa kolom itu tidak boleh terbaca sebagai admin -
-      // menandai orang sebagai berwenang padahal bukan lebih berbahaya
-      // daripada tidak menandai sama sekali.
-      expect(dari(null).dariAdmin, isFalse);
+    Future<void> maju(WidgetTester t) async {
+      for (var i = 0; i < 12; i++) {
+        await t.pump(const Duration(milliseconds: 60));
+      }
+    }
+
+    Future<void> bongkar(WidgetTester t) async {
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 20));
+    }
+
+    testWidgets('admin tampil dengan NIK; buka, kirim, centang biru',
+        (t) async {
+      server
+        ..tambah('E.9948', 'Tolong cek area WELD')
+        ..belum = 1;
+      await pasang(t);
+      unawaited(AppNavigator.key.currentState!.pushNamed(AppRoutes.chat));
+      await maju(t);
+      expect(find.text('E.9948'), findsOneWidget);
+      expect(find.text('Pengumuman'), findsOneWidget);
+      expect(t.getTopLeft(find.text('Pengumuman')).dy,
+          lessThan(t.getTopLeft(find.text('E.9948')).dy));
+
+      await t.tap(find.text('E.9948'));
+      await maju(t);
+      expect(find.text('Pesan belum dibaca'), findsOneWidget);
+      expect(find.text('online'), findsOneWidget);
+
+      await t.enterText(find.byType(TextField), 'Siap');
+      await t.tap(find.byTooltip('Kirim'));
+      await maju(t);
+      expect(find.text('Siap'), findsOneWidget);
+      expect(server.badan('typing'), hasLength(1));
+
+      server
+        ..sampai = 2
+        ..dibaca = 2;
+      await t.pump(const Duration(seconds: 2));
+      await maju(t);
+      expect(t.widget<Centang>(find.byType(Centang)).status,
+          StatusKirim.dibaca);
+      await bongkar(t);
     });
 
-    test('peran datang dari server, bukan ditebak dari pola NIK', () {
-      // NIK admin dan operator sama bentuknya; satu-satunya sumber yang sah
-      // adalah kolom role di server.
-      final operator = ChatMessage.fromServer({
-        'id': 2,
-        'from_nik': 'F.9964',
-        'body': 'x',
-        'from_admin': 0,
-        'created_at': '2026-09-04 13:00:00',
-      });
-      expect(operator.dariAdmin, isFalse);
-    });
+    testWidgets('push: diketuk membuka percakapannya, tidak bertumpuk',
+        (t) async {
+      server.tambah('E.9948', 'Halo');
+      await pasang(t);
+      const push = {'jenis': 'chat', 'room': '2', 'nik': 'E.9948', 'umum': '0'};
+      expect(BukaNotif.masuk(push), isTrue);
+      // Beranda belum tampil: ditunda, lalu dibuka.
+      BukaNotif.minta(push);
+      await maju(t);
+      expect(find.text('Halo'), findsNothing);
+      BukaNotif.berandaTampil();
+      await maju(t);
+      expect(find.text('Halo'), findsOneWidget);
+      expect(BukaNotif.masuk(push), isFalse, reason: 'sedang dilihat');
 
-    test('label peran utas mengikuti pemiliknya', () {
-      const utasAdmin = ChatThread(thread: 'F.9964', pemilikAdmin: true);
-      const utasOperator = ChatThread(thread: 'M.9276');
-      const pengumuman =
-          ChatThread(thread: ChatThread.broadcastKey, broadcast: true);
-
-      expect(utasAdmin.labelPeran, 'Admin');
-      expect(utasOperator.labelPeran, 'Operator');
-      // Utas pengumuman bukan milik seorang pun - tidak perlu label peran.
-      expect(pengumuman.labelPeran, isEmpty);
-    });
-  });
-
-  group('Penamaan utas', () {
-    test('utas sendiri diberi nama Admin, bukan NIK sendiri', () {
-      const t = ChatThread(thread: 'M.9276');
-
-      expect(t.judulUntuk('M.9276'), 'Admin');
-    });
-
-    test('bagi admin, utas operator bernama NIK operatornya', () {
-      const t = ChatThread(thread: 'M.9276');
-
-      expect(t.judulUntuk('F.9964'), 'M.9276');
-    });
-
-    test('utas pengumuman selalu bernama Pengumuman', () {
-      const t = ChatThread(thread: ChatThread.broadcastKey, broadcast: true);
-
-      expect(t.judulUntuk('M.9276'), 'Pengumuman');
-      expect(t.judulUntuk('F.9964'), 'Pengumuman');
-    });
-  });
-
-  group('Baris daftar percakapan', () {
-    test('utas kosong terbaca sebagai belum ada pesan', () {
-      final t = ChatThread.fromServer({
-        'thread': 'BROADCAST',
-        'broadcast': 1,
-        'last_id': 0,
-        'belum_dibaca': 0,
-      });
-
-      expect(t.lastId, 0);
-      expect(t.lastAt, isNull);
-      expect(t.belumDibaca, 0);
-    });
-
-    test('jumlah belum dibaca terbaca apa adanya dari server', () {
-      // Angkanya dihitung server, bukan ditebak perangkat: satu utas dibaca
-      // beberapa admin, jadi hitungan lokal akan cepat meleset.
-      final t = ChatThread.fromServer({
-        'thread': 'M.9276',
-        'last_id': '2',
-        'last_body': 'Sudah saya cek',
-        'last_from': 'F.9964',
-        'last_at': '2026-09-04 13:42:34',
-        'belum_dibaca': '3',
-      });
-
-      expect(t.belumDibaca, 3);
-      expect(t.lastFrom, 'F.9964');
-      expect(t.lastAt, isNotNull);
+      BukaNotif.minta(push);
+      await maju(t);
+      BukaNotif.minta(
+          const {'jenis': 'chat', 'room': '1', 'nik': 'E.9948', 'umum': '1'});
+      await maju(t);
+      expect(find.text('Hanya admin yang bisa menulis pengumuman.'),
+          findsOneWidget);
+      expect(BukaNotif.masuk(push), isTrue);
+      expect(
+          BukaNotif.masuk(
+              const {'jenis': 'chat', 'room': '1', 'nik': 'M.1', 'umum': '1'}),
+          isFalse,
+          reason: 'pengumuman sendiri');
+      AppNavigator.key.currentState!.pop();
+      await maju(t);
+      expect(find.text('beranda'), findsOneWidget);
+      await bongkar(t);
     });
   });
 }

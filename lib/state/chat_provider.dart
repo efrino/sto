@@ -1,322 +1,566 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import '../data/models/app_user.dart';
-import '../data/models/chat_message.dart';
+import '../data/models/pesan.dart';
 import '../data/remote/api_client.dart';
-import '../data/remote/api_gateway.dart';
+import '../data/remote/pesan_api.dart';
 
-/// Kotak pesan operator - admin.
+/// Daftar percakapan, kotak keluar, dan irama penyegaran.
 ///
-/// Semuanya di server; perangkat tidak menyimpan salinan. Satu utas dibaca
-/// beberapa admin sekaligus, jadi catatan lokal akan cepat berbeda dengan
-/// yang sebenarnya.
-///
-/// Pesan baru dijemput dengan menanyakan server berkala selama layarnya
-/// terbuka - bukan push. Handheld ini di jaringan pabrik tanpa akses keluar,
-/// jadi push betulan (FCM) tidak bisa diandalkan sampai di perangkat.
-class ChatProvider extends ChangeNotifier {
-  ChatProvider(this._api);
+/// Pesan baru sampai lewat dua jalan. Push menjadi sinyal seketika
+/// ([sinyal]), dan server tetap ditanya berkala karena push tidak dijamin
+/// sampai di jaringan pabrik. Isi satu percakapan dipegang [RuangChat].
+class ChatProvider extends ChangeNotifier with WidgetsBindingObserver {
+  ChatProvider(this.api, {this.saatDibaca});
 
-  final ApiGateway _api;
+  final PesanApi api;
 
-  /// Jeda antar penyegaran saat layar percakapan terbuka.
-  ///
-  /// Disetel 2 detik agar percakapan real-time untuk semua role (operator & admin).
-  static const Duration jedaSegarkan = Duration(seconds: 2);
+  /// Dipanggil setelah satu ruang dibaca, untuk menghapus notifikasinya.
+  final void Function(int ruang)? saatDibaca;
 
-  /// Jeda penyegaran DAFTAR percakapan dan badge pesan di beranda.
-  ///
-  /// Disetel 2 detik agar bubble notifikasi pesan langsung muncul dan
-  /// terbarui secara real-time tanpa jeda.
-  static const Duration jedaDaftar = Duration(seconds: 2);
+  /// Jeda selama layar daftar atau isi percakapan terbuka.
+  static const jedaAktif = Duration(seconds: 2);
 
-  List<ChatThread> _threads = const [];
-  List<ChatMessage> _pesan = const [];
-  String? _utasAktif;
-  bool _memuat = false;
-  bool _mengirim = false;
-  String? _error;
+  /// Jeda di layar lain. Harus di bawah batas online server (45 detik).
+  static const jedaSantai = Duration(seconds: 15);
 
+  String? _nik;
+  List<Percakapan> _daftar = const [];
+  List<PesanTunda> _tunda = const [];
+  bool _termuat = false;
+  String? _galat;
+  bool _aktif = true;
+  int _layarDaftar = 0;
   Timer? _denyut;
-  Timer? _denyutDaftar;
+  bool _menjemput = false;
+  bool _mengirim = false;
+  bool _pengamat = false;
 
-  /// Id pesan terakhir yang sudah dibaca lawan bicara pada utas yang terbuka.
-  int _dibacaSampai = 0;
+  final List<RuangChat> _ruang = [];
 
-  /// Nomor sementara untuk pesan yang belum dijawab server. Negatif supaya
-  /// tidak mungkin bertabrakan dengan id sungguhan.
-  int _nomorSementara = -1;
+  /// Isi percakapan yang pernah dibuka, supaya membukanya lagi seketika.
+  final Map<Tujuan, List<Pesan>> _simpanan = {};
 
-  List<ChatThread> get threads => _threads;
-  List<ChatMessage> get pesan => _pesan;
-  String? get utasAktif => _utasAktif;
-  bool get memuat => _memuat;
-  bool get mengirim => _mengirim;
-  String? get error => _error;
+  String get nik => _nik ?? '';
+  List<Percakapan> get daftar => _daftar;
 
-  /// Jumlah pesan belum dibaca di seluruh percakapan - dipakai badge beranda.
-  int get belumDibaca =>
-      _threads.fold(0, (jumlah, t) => jumlah + t.belumDibaca);
+  /// False sampai daftar pertama kali diterima dari server.
+  bool get termuat => _termuat;
 
-  void bersihkanPesan() {
-    _error = null;
+  /// Sebab gagalnya penyegaran terakhir; null bila berhasil.
+  String? get galat => _galat;
+
+  int get belumDibaca => _daftar.fold(0, (n, p) => n + p.belumDibaca);
+
+  bool milikSaya(String nik) => nik.toUpperCase() == this.nik.toUpperCase();
+
+  /// Seluruh kotak keluar, urut ditulisnya.
+  List<PesanTunda> get tunda => _tunda;
+
+  List<PesanTunda> tundaUntuk(Tujuan t) =>
+      [for (final p in _tunda) if (p.tujuan == t) p];
+
+  Percakapan? percakapan(Tujuan t) =>
+      _daftar.where((p) => p.tujuan == t).firstOrNull;
+
+  // --------------------------------------------------------------- sesi
+
+  /// Samakan dengan user yang login; null = keluar. Aman dipanggil berulang.
+  void ikutiUser(String? nik) {
+    if (nik == _nik) return;
+    _nik = nik;
+    _daftar = const [];
+    _tunda = const [];
+    _simpanan.clear();
+    _termuat = false;
+    _galat = null;
+    _denyut?.cancel();
+    notifyListeners();
+    if (nik == null) return;
+    if (!_pengamat) {
+      _pengamat = true;
+      WidgetsBinding.instance.addObserver(this);
+    }
+    _pulih = _pulihkanTunda(nik);
+    unawaited(_pulih.then((_) => segarkan()));
   }
 
-  /// Menghentikan semua denyut dan membersihkan data saat logout.
-  void reset() {
-    _denyut?.cancel();
-    _denyut = null;
-    _denyutDaftar?.cancel();
-    _denyutDaftar = null;
-    _threads = const [];
-    _pesan = const [];
-    _utasAktif = null;
-    _memuat = false;
-    _mengirim = false;
-    _error = null;
-    _dibacaSampai = 0;
-    _nomorSementara = -1;
-    notifyListeners();
+  /// Dipanggil sebelum logout, selagi tokennya masih berlaku.
+  Future<void> pamit() async {
+    if (_nik == null) return;
+    try {
+      await api.pergi().timeout(const Duration(seconds: 3));
+    } catch (_) {
+      // Tanpa ini pun server menganggapnya offline setelah 45 detik.
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_nik == null) return;
+    if (state == AppLifecycleState.resumed) {
+      _aktif = true;
+      unawaited(segarkan());
+      for (final r in _ruang) {
+        unawaited(r.jemput());
+      }
+    } else if (state == AppLifecycleState.paused) {
+      _aktif = false;
+      _denyut?.cancel();
+      unawaited(pamit());
+    }
+  }
+
+  bool get aktif => _aktif;
+
+  bool _dibuang = false;
+
+  @override
+  void notifyListeners() {
+    if (!_dibuang) super.notifyListeners();
   }
 
   @override
   void dispose() {
+    _dibuang = true;
+    _nik = null;
     _denyut?.cancel();
-    _denyutDaftar?.cancel();
+    if (_pengamat) WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
-  /// Keadaan pengiriman satu pesan, dilihat dari mata [nik].
-  ///
-  /// Pesan orang lain tidak punya centang - centang adalah kabar untuk
-  /// pengirim, bukan penerima.
-  KirimPesan keadaan(ChatMessage m, String nik) =>
-      m.keadaanKirim(nik: nik, dibacaSampai: _dibacaSampai);
+  // ------------------------------------------------------------- daftar
 
-  /// Daftar percakapan. Dipanggil juga dari beranda hanya untuk badge-nya.
-  Future<void> muatThreads(AppUser user) async {
-    _memuat = true;
-    notifyListeners();
-    try {
-      _threads = await _api.fetchChatThreads(user.nik);
-      _error = null;
-    } on ApiException catch (e) {
-      _error = '$e';
-    } finally {
-      _memuat = false;
-      notifyListeners();
-    }
+  void layarDaftarTampil() {
+    _layarDaftar++;
+    unawaited(segarkan());
   }
 
-  /// Membuka satu percakapan dan mulai menyegarkan berkala.
-  Future<void> bukaUtas(AppUser user, String thread) async {
-    _utasAktif = thread;
-    _pesan = const [];
-    _memuat = true;
-    notifyListeners();
+  void layarDaftarTutup() => _layarDaftar--;
 
-    try {
-      final isi = await _api.fetchChatMessages(nik: user.nik, thread: thread);
-      _pesan = isi.pesan;
-      _dibacaSampai = isi.dibacaSampai;
-      _error = null;
-      await _tandaiDibaca(user);
-    } on ApiException catch (e) {
-      _error = '$e';
-    } finally {
-      _memuat = false;
-      notifyListeners();
-    }
-
-    mulaiDenyut(user);
-  }
-
-  /// Menutup percakapan - denyutnya ikut berhenti supaya tidak ada permintaan
-  /// yang terus berjalan setelah layarnya ditinggalkan.
-  void tutupUtas() {
+  void _jadwalkan() {
     _denyut?.cancel();
-    _denyut = null;
-    _utasAktif = null;
-    _pesan = const [];
-    _dibacaSampai = 0;
-  }
-
-  /// Menyegarkan DAFTAR percakapan berkala - dipakai layar daftar pesan.
-  ///
-  /// Tanpa ini, baris terakhir dan jumlah belum dibaca hanya berubah kalau
-  /// daftarnya ditarik turun, dan pesan baru terasa tidak pernah datang.
-  void mulaiDenyutDaftar(AppUser user) {
-    _denyutDaftar?.cancel();
-    _denyutDaftar = Timer.periodic(jedaDaftar, (_) => _segarkanDaftar(user));
-  }
-
-  void hentikanDenyutDaftar() {
-    _denyutDaftar?.cancel();
-    _denyutDaftar = null;
-  }
-
-  Future<void> _segarkanDaftar(AppUser user) async {
-    if (_memuat) return;
-    try {
-      final baru = await _api.fetchChatThreads(user.nik);
-      if (_daftarSama(baru, _threads)) return;
-      _threads = baru;
-      _error = null;
-      notifyListeners();
-    } on ApiException {
-      // Didiamkan - daftar lama tetap terbaca.
-    }
-  }
-
-  static bool _daftarSama(List<ChatThread> a, List<ChatThread> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i].thread != b[i].thread ||
-          a[i].lastId != b[i].lastId ||
-          a[i].belumDibaca != b[i].belumDibaca) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  void mulaiDenyut(AppUser user) {
-    _denyut?.cancel();
-    _denyut = Timer.periodic(jedaSegarkan, (_) => _jemputBaru(user));
-  }
-
-  /// Hanya pesan yang lebih baru yang diminta - menarik ulang seluruh utas
-  /// tiap 8 detik memberatkan server tanpa menambah apa pun.
-  Future<void> _jemputBaru(AppUser user) async {
-    final thread = _utasAktif;
-    if (thread == null) return;
-
-    try {
-      // Pesan yang belum punya id server tidak boleh dipakai sebagai batas -
-      // nomornya negatif, dan server akan mengirim ulang seluruh utas.
-      final terakhir = _pesan.where((m) => m.id > 0).fold<int>(
-            0,
-            (batas, m) => m.id > batas ? m.id : batas,
-          );
-
-      final isi = await _api.fetchChatMessages(
-        nik: user.nik,
-        thread: thread,
-        afterId: terakhir,
-      );
-
-      final batasBerubah = isi.dibacaSampai != _dibacaSampai;
-      _dibacaSampai = isi.dibacaSampai;
-
-      // Batas baca yang bergerak juga kabar: centang satu berubah jadi dua
-      // walau tidak ada pesan baru sama sekali.
-      if (isi.pesan.isEmpty) {
-        if (batasBerubah) notifyListeners();
-        return;
-      }
-
-      _pesan = [..._pesan, ...isi.pesan];
-      await _tandaiDibaca(user);
-      notifyListeners();
-    } on ApiException {
-      // Denyut yang gagal didiamkan: jaringan pabrik kadang putus sebentar,
-      // dan memunculkan galat tiap 8 detik hanya membuat layar tidak terbaca.
-    }
-  }
-
-  Future<void> kirim(AppUser user, String body) async {
-    final thread = _utasAktif;
-    final isi = body.trim();
-    if (thread == null || isi.isEmpty) return;
-
-    // Pesannya ditampilkan lebih dulu dengan tanda jam - di jaringan pabrik
-    // satu permintaan bisa makan beberapa detik, dan layar yang diam selama
-    // itu membuat orang menekan kirim berkali-kali.
-    final sementara = ChatMessage(
-      id: _nomorSementara--,
-      thread: thread,
-      fromNik: user.nik,
-      body: isi,
-      createdAt: DateTime.now(),
-      broadcast: thread == ChatThread.broadcastKey,
-      kirim: KirimPesan.mengirim,
+    if (_nik == null || !_aktif) return;
+    _denyut = Timer(
+      _layarDaftar > 0 && _ruang.isEmpty ? jedaAktif : jedaSantai,
+      segarkan,
     );
+  }
 
-    _pesan = [..._pesan, sementara];
-    _mengirim = true;
-    _error = null;
-    notifyListeners();
-
+  Future<void> segarkan() async {
+    final nik = _nik;
+    if (nik == null || _menjemput) return;
+    _menjemput = true;
     try {
-      final pesan = await _api.sendChat(
-        nik: user.nik,
-        thread: thread,
-        body: isi,
-      );
-      // Yang sementara diganti balasan server - bukan ditambahkan, supaya
-      // pesannya tidak tampil dua kali.
-      _pesan = [
-        for (final m in _pesan)
-          if (m.id != sementara.id) m,
-        pesan,
+      final baru = await api.daftar();
+      if (nik != _nik) return;
+      // Pengumuman selalu di atas; sisanya sudah urut dari server.
+      _daftar = [
+        ...baru.where((p) => p.umum),
+        ...baru.where((p) => !p.umum),
       ];
-    } on ApiException catch (e) {
-      // Penolakan penjagaan spam sudah berupa kalimat siap tampil dari server.
-      _error = '$e';
-      // Gelembungnya ditarik kembali: isinya dikembalikan ke kotak tulis oleh
-      // layar, jadi meninggalkannya di daftar hanya membuat pesan yang tidak
-      // pernah terkirim terlihat seolah ada.
-      _pesan = [
-        for (final m in _pesan)
-          if (m.id != sementara.id) m,
+      _termuat = true;
+      _galat = null;
+      unawaited(_kuras());
+    } catch (e) {
+      if (nik != _nik) return;
+      _galat = '$e';
+    } finally {
+      _menjemput = false;
+      if (nik == _nik) {
+        _jadwalkan();
+        notifyListeners();
+      } else {
+        // User berganti selama menunggu: miliknya belum sempat dijemput.
+        unawaited(segarkan());
+      }
+    }
+  }
+
+  /// Push pesan baru tiba.
+  void sinyal() {
+    if (!_aktif) return;
+    unawaited(segarkan());
+    for (final r in _ruang) {
+      unawaited(r.jemput());
+    }
+  }
+
+  /// Percakapan ini sedang dilihat, jadi notifikasinya tidak perlu tampil.
+  bool sedangDibuka(Tujuan t) => _ruang.any((r) => r.tampil && r.tujuan == t);
+
+  void _tandaiTerbaca(Tujuan t, int ruang) {
+    saatDibaca?.call(ruang);
+    _daftar = [for (final p in _daftar) p.tujuan == t ? p.sudahDibaca() : p];
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------- kotak keluar
+
+  /// Selesai ketika kotak keluar yang tersimpan sudah dibaca. Menyimpan
+  /// sebelum itu akan menimpa pesan yang belum sempat dibaca.
+  Future<void> _pulih = Future.value();
+
+  String _kunciTunda(String nik) => 'chat_tunda_$nik';
+
+  Future<void> _pulihkanTunda(String nik) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (nik != _nik) return;
+    try {
+      final j = jsonDecode(prefs.getString(_kunciTunda(nik)) ?? '[]') as List;
+      _tunda = [
+        for (final p in j)
+          PesanTunda.fromJson(Map<String, dynamic>.from(p as Map)),
+        ..._tunda,
       ];
+    } catch (e) {
+      debugPrint('[Pesan] kotak keluar rusak: $e');
+    }
+    notifyListeners();
+  }
+
+  Future<void> _simpanTunda() async {
+    final nik = _nik;
+    if (nik == null) return;
+    await _pulih;
+    final prefs = await SharedPreferences.getInstance();
+    if (nik != _nik) return;
+    await prefs.setString(
+      _kunciTunda(nik),
+      jsonEncode([for (final p in _tunda) p.toJson()]),
+    );
+  }
+
+  static final _acak = Random.secure();
+
+  void kirim(
+    Tujuan tujuan, {
+    String isi = '',
+    String? berkasFoto,
+    Kutipan? kutipan,
+  }) {
+    final teks = isi.trim();
+    if (_nik == null || (teks.isEmpty && berkasFoto == null)) return;
+    _tunda = [
+      ..._tunda,
+      PesanTunda(
+        clientId: '${DateTime.now().microsecondsSinceEpoch}-'
+            '${_acak.nextInt(1 << 32).toRadixString(16)}',
+        tujuan: tujuan,
+        waktu: DateTime.now(),
+        isi: teks,
+        berkasFoto: berkasFoto,
+        kutipan: kutipan,
+      ),
+    ];
+    _tundaBerubah();
+    unawaited(_kuras());
+  }
+
+  void ulangi(PesanTunda p) {
+    _gantiTunda(p.clientId, p.denganGalat(null));
+    unawaited(_kuras());
+  }
+
+  void buangTunda(PesanTunda p) => _gantiTunda(p.clientId, null);
+
+  void _gantiTunda(String clientId, PesanTunda? baru) {
+    _tunda = [
+      for (final x in _tunda) if (x.clientId != clientId) x else ?baru,
+    ];
+    _tundaBerubah();
+  }
+
+  void _tundaBerubah() {
+    notifyListeners();
+    for (final r in _ruang) {
+      r._beritahu();
+    }
+    unawaited(_simpanTunda());
+  }
+
+  /// Kirim isi kotak keluar satu per satu, sesuai urutan ditulisnya.
+  Future<void> _kuras() async {
+    if (_mengirim) return;
+    _mengirim = true;
+    final nik = _nik;
+    try {
+      while (nik != null && nik == _nik) {
+        final p = _tunda.where((x) => x.galat == null).firstOrNull;
+        if (p == null) return;
+        try {
+          final foto = p.berkasFoto;
+          final terkirim = await api.kirim(
+            p,
+            foto: foto == null ? null : await api.unggahFoto(foto),
+          );
+          if (nik != _nik) return;
+          // Dibuang dari kotak keluar dan masuk percakapan dalam satu
+          // langkah, supaya gelembungnya tidak sempat hilang atau ganda.
+          for (final r in _ruang) {
+            if (r.tujuan == p.tujuan) r._terima([terkirim]);
+          }
+          _gantiTunda(p.clientId, null);
+          unawaited(segarkan());
+        } on FileSystemException {
+          _gantiTunda(p.clientId,
+              p.denganGalat('Fotonya sudah tidak ada di perangkat.'));
+        } on ApiException catch (e) {
+          // Ditolak API dengan alasan tetap: mengulang tidak akan mengubah
+          // jawabannya. Selain itu dicoba lagi pada denyut berikutnya.
+          if (e.body == null || !{403, 404, 422}.contains(e.statusCode)) return;
+          if (nik != _nik) return;
+          _gantiTunda(p.clientId, p.denganGalat(e.message));
+        }
+      }
     } finally {
       _mengirim = false;
-      notifyListeners();
     }
   }
+}
 
-  Future<void> _tandaiDibaca(AppUser user) async {
-    final thread = _utasAktif;
-    if (thread == null || _pesan.isEmpty) return;
+/// Isi satu percakapan selama layarnya terbuka.
+class RuangChat extends ChangeNotifier {
+  RuangChat(this._induk, this.tujuan)
+      : _pesan = _induk._simpanan[tujuan] ?? const [] {
+    final p = _induk.percakapan(tujuan);
+    ruang = p?.ruang;
+    lawan = p?.lawan;
+    batasBaca = p?.batasBaca ?? 0;
+    batasSampai = p?.batasSampai ?? 0;
+    belumDibacaAwal = p?.belumDibaca ?? 0;
+    _induk._ruang.add(this);
+    unawaited(jemput());
+  }
 
+  final ChatProvider _induk;
+  final Tujuan tujuan;
+
+  int? ruang;
+  Orang? lawan;
+  bool mengetik = false;
+  int batasBaca = 0;
+  int batasSampai = 0;
+
+  /// Jumlah belum dibaca saat layar dibuka, untuk garis pemisah.
+  int belumDibacaAwal = 0;
+
+  /// Nomor pesan pertama yang belum dibaca saat layar dibuka.
+  int? batasBaru;
+
+  List<Pesan> _pesan;
+  bool _dibuang = false;
+  bool _menjemput = false;
+  bool _lagi = false;
+  bool _penuh = false;
+  bool _tampil = true;
+  bool termuat = false;
+  bool habis = false;
+  bool memuatLama = false;
+  String? galat;
+  int _dibacaSampai = 0;
+  DateTime? _berhasil;
+  DateTime? _kabarKetik;
+  Timer? _denyut;
+
+  /// Lama ke baru.
+  List<Pesan> get pesan => _pesan;
+  List<PesanTunda> get tunda => _induk.tundaUntuk(tujuan);
+
+  /// Layar lain menutupi percakapan ini: pesannya belum bisa dianggap dibaca.
+  set tampil(bool v) {
+    if (_tampil == v) return;
+    _tampil = v;
+    if (v) unawaited(_tandaiDibaca());
+  }
+
+  bool get tampil => _tampil && _induk.aktif;
+
+  void _beritahu() {
+    if (!_dibuang) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _dibuang = true;
+    _denyut?.cancel();
+    _induk._ruang.remove(this);
+    if (_pesan.isNotEmpty) {
+      // Cukup yang terbaru; sisanya diambil lagi saat digulir.
+      _induk._simpanan[tujuan] =
+          _pesan.length > 100 ? _pesan.sublist(_pesan.length - 100) : _pesan;
+    }
+    unawaited(_induk.segarkan());
+    super.dispose();
+  }
+
+  Future<void> jemput() async {
+    if (_dibuang || !_induk.aktif) return;
+    // Push yang tiba di tengah permintaan bisa mengabarkan pesan yang belum
+    // termasuk jawabannya, jadi langsung ditanyakan sekali lagi.
+    if (_menjemput) {
+      _lagi = true;
+      return;
+    }
+    _menjemput = true;
+    _denyut?.cancel();
     try {
-      await _api.markChatRead(
-        nik: user.nik,
-        thread: thread,
-        lastId: _pesan.last.id,
+      // Setelah lama terputus, daftar pesan terhapus dari server tidak lagi
+      // lengkap: percakapannya dimuat ulang seluruhnya.
+      final penuh = _penuh;
+      _penuh = false;
+      final segar = termuat &&
+          !penuh &&
+          _berhasil != null &&
+          DateTime.now().difference(_berhasil!) < const Duration(minutes: 5);
+      final j = await _induk.api.isi(
+        tujuan,
+        ruang: ruang,
+        sesudah: segar && _pesan.isNotEmpty ? _pesan.last.id : 0,
       );
-      _threads = [
-        for (final t in _threads)
-          t.thread == thread
-              ? ChatThread(
-                  thread: t.thread,
-                  broadcast: t.broadcast,
-                  lastId: t.lastId,
-                  lastBody: t.lastBody,
-                  lastFrom: t.lastFrom,
-                  lastAt: t.lastAt,
-                )
-              : t,
-      ];
-    } on ApiException {
-      // Penanda baca bukan hal yang perlu menghentikan pembacaan pesan.
+      if (_dibuang) return;
+      if (!segar) {
+        _pesan = const [];
+        habis = j.pesan.length < 50;
+      }
+      ruang = j.ruang;
+      lawan = j.lawan ?? lawan;
+      mengetik = j.mengetik;
+      batasBaca = j.batasBaca;
+      batasSampai = j.batasSampai;
+      _gabung(j.pesan);
+      if (j.dihapus.isNotEmpty) {
+        final hapus = j.dihapus.toSet();
+        _pesan = [
+          for (final p in _pesan)
+            hapus.contains(p.id) && !p.dihapus ? p.terhapus() : p,
+        ];
+      }
+      if (!termuat) _cariBatasBaru();
+      termuat = true;
+      galat = null;
+      _berhasil = DateTime.now();
+      unawaited(_tandaiDibaca());
+      unawaited(_induk._kuras());
+    } catch (e) {
+      galat = '$e';
+      mengetik = false;
+    } finally {
+      _menjemput = false;
+      if (!_dibuang) {
+        notifyListeners();
+        if (_lagi) {
+          _lagi = false;
+          unawaited(jemput());
+        } else if (_induk.aktif) {
+          _denyut = Timer(ChatProvider.jedaAktif, jemput);
+        }
+      }
     }
   }
 
-  /// Membisukan user selama [menit]; 0 melepasnya (admin).
-  Future<bool> bisukan(AppUser admin, String nikUser, int menit) async {
-    try {
-      await _api.muteChat(nik: admin.nik, nikUser: nikUser, menit: menit);
-      _error = null;
-      return true;
-    } on ApiException catch (e) {
-      _error = '$e';
-      return false;
-    } finally {
-      notifyListeners();
+  void _cariBatasBaru() {
+    var sisa = belumDibacaAwal;
+    for (final p in _pesan.reversed) {
+      if (sisa == 0) return;
+      if (p.dihapus || _induk.milikSaya(p.dari)) continue;
+      batasBaru = p.id;
+      sisa--;
     }
+  }
+
+  void _gabung(List<Pesan> baru) {
+    if (baru.isEmpty) return;
+    final ada = {for (final p in _pesan) p.id};
+    _pesan = [..._pesan, for (final p in baru) if (!ada.contains(p.id)) p]
+      ..sort((a, b) => a.id.compareTo(b.id));
+  }
+
+  /// Pesan sendiri yang baru diterima server. Nomornya bisa melompati pesan
+  /// lawan yang belum dijemput, jadi yang di tengah diambil lewat penjemputan
+  /// penuh berikutnya.
+  void _terima(List<Pesan> baru) {
+    final akhir = _pesan.isEmpty ? 0 : _pesan.last.id;
+    _gabung(baru);
+    unawaited(_tutupCelah(akhir));
+  }
+
+  Future<void> _tutupCelah(int sesudah) async {
+    if (sesudah == 0) {
+      _penuh = true;
+      await jemput();
+      return;
+    }
+    try {
+      final j =
+          await _induk.api.isi(tujuan, ruang: ruang, sesudah: sesudah);
+      if (_dibuang) return;
+      ruang = j.ruang;
+      _gabung(j.pesan);
+      notifyListeners();
+    } catch (_) {
+      // Paksa muat ulang penuh pada denyut berikutnya.
+      _penuh = true;
+    }
+  }
+
+  Future<void> muatLama() async {
+    if (memuatLama || habis || !termuat || _pesan.isEmpty || ruang == null) {
+      return;
+    }
+    memuatLama = true;
+    final teratas = _pesan.first.id;
+    notifyListeners();
+    try {
+      final j = await _induk.api.isi(tujuan, ruang: ruang, sebelum: teratas);
+      // Dimuat ulang selagi menunggu: menyambungnya akan meninggalkan celah.
+      if (_dibuang || _pesan.isEmpty || _pesan.first.id != teratas) return;
+      habis = j.pesan.length < 50;
+      _gabung(j.pesan);
+    } catch (_) {
+      // Dicoba lagi saat digulir berikutnya.
+    } finally {
+      memuatLama = false;
+      _beritahu();
+    }
+  }
+
+  Future<void> _tandaiDibaca() async {
+    final id = _pesan.isEmpty ? 0 : _pesan.last.id;
+    final r = ruang;
+    if (!tampil || !termuat || r == null || id <= _dibacaSampai) return;
+    _dibacaSampai = id;
+    try {
+      await _induk.api.tandaiDibaca(r, id);
+      _induk._tandaiTerbaca(tujuan, r);
+    } catch (_) {
+      _dibacaSampai = 0;
+    }
+  }
+
+  /// Dipanggil tiap ketikan; kabarnya cukup sekali per tiga detik.
+  void sedangMengetik() {
+    final r = ruang;
+    final kini = DateTime.now();
+    if (r == null ||
+        tujuan.umum ||
+        (_kabarKetik != null &&
+            kini.difference(_kabarKetik!) < const Duration(seconds: 3))) {
+      return;
+    }
+    _kabarKetik = kini;
+    unawaited(_induk.api.mengetik(r).catchError((_) {}));
+  }
+
+  Future<void> hapus(Pesan p) async {
+    await _induk.api.hapus(p.id);
+    _pesan = [for (final x in _pesan) x.id == p.id ? x.terhapus() : x];
+    _beritahu();
+    unawaited(_induk.segarkan());
   }
 }
