@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../app.dart';
 import '../../core/config/app_config.dart';
+import '../../core/navigation/buka_notif.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/app_feedback.dart';
 import '../../core/widgets/app_version_text.dart';
@@ -12,6 +15,7 @@ import '../../data/models/print_entry.dart';
 import '../../data/models/sto_event.dart';
 import 'widgets/teks_berjalan.dart';
 import '../../state/chat_provider.dart';
+import '../../state/notif_provider.dart';
 import '../../state/admin_provider.dart';
 import '../../state/count_provider.dart';
 import '../../state/prepare_provider.dart';
@@ -54,13 +58,16 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  ChatProvider? _chat;
   AdminProvider? _admin;
+  bool _tercatatTampil = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      _tercatatTampil = true;
+      BukaNotif.berandaTampil();
       await _refresh();
       if (!mounted) return;
       // Beranda tetap hidup di bawah layar Siapkan/Scan yang dibuka di
@@ -75,13 +82,12 @@ class _HomePageState extends State<HomePage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _chat = context.read<ChatProvider>();
     _admin = context.read<AdminProvider>();
   }
 
   @override
   void dispose() {
-    _chat?.hentikanDenyutDaftar();
+    if (_tercatatTampil) BukaNotif.berandaDibuang();
     _admin?.hentikanDenyutEvent();
     super.dispose();
   }
@@ -91,6 +97,13 @@ class _HomePageState extends State<HomePage> {
     // langsung terasa di menu, tanpa menunggu login berikutnya.
     await context.read<SessionProvider>().refresh();
     if (!mounted || context.read<SessionProvider>().user == null) return;
+
+    // Tidak ditunggu: notifikasi dilayani server tersendiri, dan server itu
+    // yang lambat tidak boleh menahan beranda.
+    unawaited(context.read<NotifProvider>().muat(
+          context.read<SessionProvider>().user!.nik,
+        ));
+    unawaited(context.read<ChatProvider>().segarkan());
 
     await context.read<CountProvider>().load(
       user: context.read<SessionProvider>().user,
@@ -118,13 +131,6 @@ class _HomePageState extends State<HomePage> {
       await printer.muatSetelanServer();
       if (!mounted) return;
       await context.read<PrintHistoryProvider>().load(user, limit: 200);
-      if (!mounted) return;
-      // Badge pesan ikut disegarkan di sini - dan denyut berkala dimulai
-      // agar bubble notifikasi pesan di beranda selalu terbarui secara realtime.
-      final chat = context.read<ChatProvider>();
-      await chat.muatThreads(user);
-      if (!mounted) return;
-      chat.mulaiDenyutDaftar(user);
     }
   }
 
@@ -146,7 +152,9 @@ class _HomePageState extends State<HomePage> {
       destructive: true,
     );
     if (!ok || !mounted) return;
-    context.read<ChatProvider>().reset();
+    // Selagi tokennya masih berlaku: supaya tidak terus terlihat online.
+    await context.read<ChatProvider>().pamit();
+    if (!mounted) return;
     await context.read<SessionProvider>().logout();
     if (!mounted) return;
     context.read<PrepareProvider>().resetAll();
@@ -219,13 +227,22 @@ class _HomePageState extends State<HomePage> {
                           icon: Icons.forum_outlined,
                           label: 'Pesan',
                           // Badge di sini satu-satunya penanda pesan baru:
-                          // tidak ada notifikasi sistem, jadi jumlahnya harus
-                          // terlihat begitu beranda dibuka.
+                          // percakapan tidak dikirim sebagai push, jadi
+                          // jumlahnya harus terlihat begitu beranda dibuka.
                           badge: context.watch<ChatProvider>().belumDibaca,
                           onTap: () => _openThenRefresh(AppRoutes.chat),
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _menuTile(
+                          icon: Icons.notifications_outlined,
+                          label: 'Notifikasi',
+                          badge: context.watch<NotifProvider>().belumDibaca,
+                          onTap: () => _openThenRefresh(AppRoutes.notif),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: _menuTile(
                           icon: Icons.history,
@@ -236,7 +253,7 @@ class _HomePageState extends State<HomePage> {
                         ),
                       ),
                       if (isAdmin) ...[
-                        const SizedBox(width: 12),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: _menuTile(
                             icon: Icons.settings_outlined,

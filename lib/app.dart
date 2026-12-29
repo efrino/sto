@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -12,6 +14,7 @@ import 'features/prepare/prepare_page.dart';
 import 'features/preview/print_preview_page.dart';
 import 'features/cancel/cancel_tag_page.dart';
 import 'features/chat/chat_page.dart';
+import 'features/notif/notif_page.dart';
 import 'features/history/riwayat_page.dart';
 import 'features/tagok/tag_ok_page.dart';
 import 'features/scan/scan_count_page.dart';
@@ -23,6 +26,9 @@ import 'features/settings/admin_users_page.dart';
 import 'features/settings/printer_setup_page.dart';
 import 'features/settings/settings_page.dart';
 import 'features/splash/splash_page.dart';
+import 'data/remote/notif_api.dart';
+import 'data/remote/pesan_api.dart';
+import 'services/push/push_service.dart';
 import 'services/update/app_update_service.dart';
 import 'state/admin_provider.dart';
 import 'state/cancel_provider.dart';
@@ -30,6 +36,7 @@ import 'state/count_provider.dart';
 import 'state/device_provider.dart';
 import 'state/prepare_provider.dart';
 import 'state/chat_provider.dart';
+import 'state/notif_provider.dart';
 import 'state/print_history_provider.dart';
 import 'features/device/nama_perangkat_page.dart';
 import 'state/printer_provider.dart';
@@ -54,6 +61,7 @@ class AppRoutes {
   static const scanTagOk = '/tag-ok/scan';
   static const batalTagOk = '/tag-ok/batal';
   static const chat = '/chat';
+  static const notif = '/notifikasi';
   static const settings = '/settings';
   static const printerSetup = '/settings/printer';
   static const adminEvents = '/settings/events';
@@ -73,10 +81,47 @@ class StoPrepApp extends StatelessWidget {
       providers: [
         Provider<AppDependencies>.value(value: deps),
         ChangeNotifierProvider(
-          create: (_) => SessionProvider(deps.authRepository),
+          create: (_) {
+            final sesi = SessionProvider(deps.authRepository);
+            // Topik push mengikuti siapa yang login. Penyegaran sesi berkala
+            // sekaligus menjadi percobaan ulang bila tadinya gagal.
+            sesi.addListener(() {
+              final chat =
+                  AppNavigator.key.currentContext?.read<ChatProvider>();
+              switch (sesi.status) {
+                case SessionStatus.authenticated:
+                  unawaited(PushService.ikutiUser(sesi.user?.nik));
+                  chat?.ikutiUser(sesi.user?.nik);
+                case SessionStatus.unauthenticated:
+                  unawaited(PushService.ikutiUser(null));
+                  if (chat != null && chat.nik.isNotEmpty) {
+                    unawaited(PushService.hapusSemuaNotif());
+                    chat.ikutiUser(null);
+                  }
+                  AppNavigator.key.currentContext
+                      ?.read<NotifProvider>()
+                      .reset();
+                case SessionStatus.unknown || SessionStatus.loading:
+                  break;
+              }
+            });
+            return sesi;
+          },
         ),
         ChangeNotifierProvider(
-          create: (_) => ChatProvider(deps.api),
+          create: (context) => ChatProvider(
+            PesanApi(() async {
+              final user = context.read<SessionProvider>().user;
+              if (user == null) return null;
+              final d = await deps.deviceRepository.identityService.load();
+              return (nik: user.nik, token: user.token, androidId: d.deviceId);
+            }),
+            saatDibaca: (ruang) =>
+                unawaited(PushService.hapusNotifChat(ruang)),
+          ),
+        ),
+        ChangeNotifierProvider(
+          create: (_) => NotifProvider(NotifApi()),
         ),
         ChangeNotifierProvider(
           create: (_) => PrintHistoryProvider(api: deps.api),
@@ -161,6 +206,7 @@ class StoPrepApp extends StatelessWidget {
           AppRoutes.scanTagOk: (_) => const TagOkPage(mode: TagOkMode.hitung),
           AppRoutes.batalTagOk: (_) => const TagOkPage(mode: TagOkMode.batal),
           AppRoutes.chat: (_) => const ChatPage(),
+          AppRoutes.notif: (_) => const NotifPage(),
           AppRoutes.settings: (_) => const SettingsPage(),
           AppRoutes.printerSetup: (_) => const PrinterSetupPage(),
           AppRoutes.adminEvents: (_) => const AdminEventsPage(),

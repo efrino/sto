@@ -87,6 +87,7 @@ lama dengan versi lebih tinggi, karena Android tidak bisa turun versi.
 | `ANDROID_KEYSTORE_PASSWORD` | `storePassword` |
 | `ANDROID_KEY_PASSWORD` | `keyPassword`; boleh kosong bila sama dengan `storePassword` |
 | `ANDROID_KEY_ALIAS` | `keyAlias` |
+| `GOOGLE_SERVICES_JSON` | isi `android/app/google-services.json` |
 | `RELEASE_HOOK_TOKEN` | sama dengan `RELEASE_HOOK_TOKEN` di `.env` sto-v2 |
 
 Nilainya ada di `android/key.properties` pada PC rilis. Jangan ditulis di repo
@@ -110,7 +111,7 @@ Menu **Admin > STO > Rilis Aplikasi** (backend `api/app/cms` di sto-v2 mspin):
   keystore rilis, dan build harus lebih besar dari versi terakhir;
 - mengubah versi tertua yang boleh dipakai, menonaktifkan versi bermasalah;
 - membagikan `https://mspin.newarmada.biz/sto-v2/app/download` lewat QR/WhatsApp;
-- mengirim pengumuman ke menu Pesan semua operator.
+- mengirim pengumuman ke menu Pesan semua operator, sekaligus push notification.
 
 Rilis lewat tag GitHub otomatis masuk ke daftar yang sama. APK yang diunggah dari
 MIMS tidak dibuatkan GitHub Release dan tag, jadi naikkan juga versi di
@@ -120,6 +121,27 @@ Server perlu `docs/sql/2026-12-28_rilis_aplikasi.sql` (repo sto-v2) dijalankan d
 `majsf_sto`, dan `FONNTE_TOKEN` di `.env` bila WhatsApp otomatis dipakai.
 
 Handheld melaporkan versinya tiap cek update, mulai rilis setelah 1.2.1.
+
+## Push notification
+
+Notifikasi dikelola di MIMS, Admin > STO > Notifikasi Aplikasi: menu tujuan,
+target, jadwal, dan notifikasi rutin. sto-v2 mengirimnya lewat Firebase Cloud
+Messaging ke topik `sto-app` (semua handheld) atau `sto-user-<NIK>` (handheld
+tempat NIK itu sedang login). Isinya juga ada di menu Notifikasi aplikasi.
+
+Menu tujuan ditentukan `lib/core/navigation/menu_tujuan.dart` dan harus sama
+dengan `AppNotifAdmin::TUJUAN` di sto-v2.
+
+1. Firebase Console: tambah aplikasi Android `com.maj.sto_prep`, unduh
+   `google-services.json` ke `android/app/` (tidak masuk git), dan isi secret
+   `GOOGLE_SERVICES_JSON` dengan isi berkasnya.
+2. Server sto-v2: taruh kunci service account dari project yang **sama** di
+   `writable/firebase-service-account.json`. Berkas ini rahasia. Langkah
+   lengkapnya, termasuk tabel dan cron, ada di `docs/notifikasi.md` repo sto-v2.
+
+Handheld perlu Google Play Services dan internet ke Google. Tanpa itu notifikasi
+tetap terbaca di menu Notifikasi. Build tanpa `google-services.json` tetap jalan,
+hanya push-nya mati.
 
 ## Update otomatis
 

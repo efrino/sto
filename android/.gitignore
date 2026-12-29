@@ -10,5 +10,8 @@ GeneratedPluginRegistrant.java
 # Remember to never publicly share your keystore.
 # See https://flutter.dev/to/reference-keystore
 key.properties
+
+# Konfigurasi Firebase; di GitHub Actions dari secret GOOGLE_SERVICES_JSON.
+/app/google-services.json
 **/*.keystore
 **/*.jks

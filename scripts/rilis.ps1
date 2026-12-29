@@ -86,7 +86,7 @@ if (-not (Test-Perintah { gh auth status })) { Fail 'gh belum login (gh auth log
 if (git ls-remote --tags origin "refs/tags/$Tag") { Fail "Tag $Tag sudah ada. Gagal di tengah? Jalankan ulang: gh workflow run release.yml -R $Repo --ref $Tag" }
 if (Test-Perintah { git rev-parse -q --verify "refs/tags/$Tag" }) { Fail "Tag $Tag ada di PC ini tetapi belum di-push. Hapus dulu: git tag -d $Tag" }
 $secret = @(gh secret list -R $Repo --json name --jq '.[].name')
-$kurang = @('ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'RELEASE_HOOK_TOKEN' | Where-Object { $_ -notin $secret })
+$kurang = @('ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'GOOGLE_SERVICES_JSON', 'RELEASE_HOOK_TOKEN' | Where-Object { $_ -notin $secret })
 if ($kurang.Count) {
     $pesan = "Secret GitHub belum diisi: $($kurang -join ', '). Lihat docs/RILIS.md."
     if ($DryRun) { Write-Host $pesan -ForegroundColor Yellow } else { Fail $pesan }

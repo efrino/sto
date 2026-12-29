@@ -5,7 +5,6 @@ import '../models/pengajuan_batal.dart';
 import '../models/print_entry.dart';
 import '../models/sto_count.dart';
 import '../../core/utils/formatters.dart';
-import '../models/chat_message.dart';
 import '../models/sto_tag.dart';
 import '../models/tag_ok.dart';
 import 'api_client.dart';
@@ -203,41 +202,6 @@ abstract class StoApi {
 
   /// Mengirim hasil hitung STO: { nik, tag_no, tim, qty }.
   Future<void> submitCount(Map<String, dynamic> payload);
-
-  // -------------------------------------------------------------- pesan
-  /// Daftar percakapan beserta jumlah pesan belum dibaca.
-  Future<List<ChatThread>> fetchChatThreads(String nik);
-
-  /// Isi satu percakapan beserta batas bacanya; [afterId] > 0 hanya
-  /// mengambil yang lebih baru.
-  Future<IsiUtas> fetchChatMessages({
-    required String nik,
-    required String thread,
-    int afterId,
-    int limit,
-  });
-
-  /// Mengirim satu pesan. Melempar [ApiException] bila ditolak penjagaan
-  /// spam server - pesannya sudah berupa kalimat yang bisa ditampilkan.
-  Future<ChatMessage> sendChat({
-    required String nik,
-    required String thread,
-    required String body,
-  });
-
-  /// Menandai percakapan sudah dibaca sampai [lastId].
-  Future<void> markChatRead({
-    required String nik,
-    required String thread,
-    required int lastId,
-  });
-
-  /// Membisukan user selama [menit]; 0 melepas pembisuan (admin).
-  Future<void> muteChat({
-    required String nik,
-    required String nikUser,
-    required int menit,
-  });
 
   // ------------------------------------------------------------- tag OK
   /// Satu Tag OK beserta keadaannya. Melempar [ApiException] bila tidak ada.
@@ -1291,85 +1255,6 @@ class HttpStoApi implements StoApi {
   /// Hasil hitung tim A dan tim B bisa datang dari handheld berbeda, jadi
   /// catatan satu perangkat tidak pernah utuh - karena itu daftarnya dibaca
   /// dari sini, bukan dari sqflite.
-  @override
-  Future<List<ChatThread>> fetchChatThreads(String nik) async {
-    final body = await _client.get(ApiEndpoints.chatThreads, query: {
-      'nik': nik,
-    });
-    return _rows(body).map(ChatThread.fromServer).toList();
-  }
-
-  @override
-  Future<IsiUtas> fetchChatMessages({
-    required String nik,
-    required String thread,
-    int afterId = 0,
-    int limit = 50,
-  }) async {
-    final body = await _client.get(ApiEndpoints.chatMessages, query: {
-      'nik': nik,
-      'thread': thread,
-      if (afterId > 0) 'after_id': '$afterId',
-      'limit': '$limit',
-    });
-
-    // `dibaca_sampai` ada di tingkat response, sejajar `data` - bukan di
-    // dalam tiap baris pesan, karena batas bacanya memang satu untuk
-    // seluruh utas.
-    final batas = (body is Map)
-        ? int.tryParse('${body['dibaca_sampai'] ?? 0}') ?? 0
-        : 0;
-
-    return IsiUtas(
-      pesan: _rows(body).map(ChatMessage.fromServer).toList(),
-      dibacaSampai: batas,
-    );
-  }
-
-  @override
-  Future<ChatMessage> sendChat({
-    required String nik,
-    required String thread,
-    required String body,
-  }) async {
-    final hasil = await _client.post(ApiEndpoints.chatSend, {
-      'nik': nik,
-      'thread': thread,
-      'body': body,
-    });
-    final data = _data(hasil);
-    if (data == null) {
-      throw ApiException('Format respons pesan tidak dikenali.');
-    }
-    return ChatMessage.fromServer(data);
-  }
-
-  @override
-  Future<void> markChatRead({
-    required String nik,
-    required String thread,
-    required int lastId,
-  }) async {
-    await _client.post(ApiEndpoints.chatRead, {
-      'nik': nik,
-      'thread': thread,
-      'last_id': lastId,
-    });
-  }
-
-  @override
-  Future<void> muteChat({
-    required String nik,
-    required String nikUser,
-    required int menit,
-  }) async {
-    await _client.post(ApiEndpoints.chatMute, {
-      'nik': nik,
-      'nik_user': nikUser,
-      'menit': menit,
-    });
-  }
-
   @override
   Future<TagOk> fetchTagOk(String nik, String idTagOk) async {
     final body = await _client.get(ApiEndpoints.tagOk, query: {

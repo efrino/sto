@@ -82,21 +82,6 @@ class ApiEndpoints {
   /// GET ?nik=&open=&area=&q=&batal=&limit= -> daftar Tag OK + ringkasan
   static const String tagOkList = '/sto/tag-ok-list';
 
-  /// GET  ?nik=            -> daftar percakapan + jumlah belum dibaca
-  static const String chatThreads = '/sto/chat-threads';
-
-  /// GET  ?nik=&thread=&after_id=&limit= -> isi satu percakapan
-  static const String chatMessages = '/sto/chat-messages';
-
-  /// POST { nik, thread, body } -> kirim pesan
-  static const String chatSend = '/sto/chat-send';
-
-  /// POST { nik, thread, last_id } -> tandai sudah dibaca
-  static const String chatRead = '/sto/chat-read';
-
-  /// POST { nik, nik_user, menit } -> bisukan user (admin)
-  static const String chatMute = '/sto/chat-mute';
-
   /// POST { nik, id_tag_ok, alasan } -> mengajukan batal Tag OK
   /// POST { nik, id_tag_ok, keputusan } -> keputusan admin (setuju/tolak)
   static const String tagOkCancel = '/sto/tag-ok-cancel';

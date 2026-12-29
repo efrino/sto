@@ -9,6 +9,14 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Berkas Firebase tidak ikut masuk git. Tanpa berkas itu build tetap jalan,
+// hanya push notification-nya mati.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+} else {
+    logger.warn("android/app/google-services.json tidak ada: push notification mati di build ini.")
+}
+
 // Kunci penandatangan dibaca dari android/key.properties - berkas itu berisi
 // kata sandi keystore, jadi TIDAK ikut masuk git (lihat android/.gitignore).
 // Contoh isinya ada di android/key.properties.example.
@@ -45,6 +53,8 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // Disyaratkan flutter_local_notifications.
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
@@ -159,4 +169,8 @@ if (!adaKunci) {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }

@@ -5,7 +5,6 @@ import '../models/print_batch.dart';
 import '../models/pengajuan_batal.dart';
 import '../models/print_entry.dart';
 import '../models/sto_count.dart';
-import '../models/chat_message.dart';
 import '../models/sto_tag.dart';
 import '../models/tag_ok.dart';
 import 'api_client.dart';
@@ -132,48 +131,6 @@ class ApiGateway implements StoApi {
         androidId: androidId,
         deviceName: deviceName,
       );
-
-  @override
-  Future<List<ChatThread>> fetchChatThreads(String nik) =>
-      _api.fetchChatThreads(nik);
-
-  @override
-  Future<IsiUtas> fetchChatMessages({
-    required String nik,
-    required String thread,
-    int afterId = 0,
-    int limit = 50,
-  }) =>
-      _api.fetchChatMessages(
-        nik: nik,
-        thread: thread,
-        afterId: afterId,
-        limit: limit,
-      );
-
-  @override
-  Future<ChatMessage> sendChat({
-    required String nik,
-    required String thread,
-    required String body,
-  }) =>
-      _api.sendChat(nik: nik, thread: thread, body: body);
-
-  @override
-  Future<void> markChatRead({
-    required String nik,
-    required String thread,
-    required int lastId,
-  }) =>
-      _api.markChatRead(nik: nik, thread: thread, lastId: lastId);
-
-  @override
-  Future<void> muteChat({
-    required String nik,
-    required String nikUser,
-    required int menit,
-  }) =>
-      _api.muteChat(nik: nik, nikUser: nikUser, menit: menit);
 
   @override
   Future<TagOk> fetchTagOk(String nik, String idTagOk) =>
