@@ -271,6 +271,34 @@ void main() {
     expect(notif.belumDibaca, 0);
   });
 
+  test('ulang muat gagal: jawaban basi tidak memunculkan titik lagi',
+      () async {
+    var ambil = 0;
+    final notif = NotifProvider(NotifApi(
+      client: MockClient((r) async {
+        if (r.method == 'POST') {
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+          return http.Response(jsonEncode({'status': 'success'}), 200);
+        }
+        ambil++;
+        // Pengambilan pertama dan kedua berhasil dengan isi "belum dibaca",
+        // pengambilan ulang setelah pencatatan gagal.
+        if (ambil >= 3) return http.Response('gangguan', 503);
+        final isi = jsonEncode({'status': 'success', 'data': server['M.1']});
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        return http.Response(isi, 200);
+      }),
+    ));
+    await notif.muat('M.1');
+    expect(notif.belumDibaca, 1);
+    final muat = notif.muat('M.1');
+    final tanda = notif.tandaiDibaca('M.1', 7);
+    await Future.wait([muat, tanda]);
+    expect(ambil, 3);
+    expect(notif.belumDibaca, 0);
+    expect(notif.gagal, isTrue);
+  });
+
   test('gagal memuat: daftar lama dipertahankan', () async {
     var hidup = true;
     final notif = NotifProvider(NotifApi(
