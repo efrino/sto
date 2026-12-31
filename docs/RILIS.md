@@ -101,6 +101,8 @@ pembaruan ditolak dan ANDROID_ID (pemasangan NIK) berubah.
 3. Isi `RELEASE_HOOK_TOKEN` di `.env` dengan teks acak panjang, sama dengan secret
    GitHub. Kosong berarti hook mati.
 4. PHP perlu ekstensi `curl` dan `zip`, dan server harus bisa membuka `github.com`.
+5. Hook sebaiknya menolak tag yang lebih tua dari `version_code` yang sedang dipakai.
+   Workflow sudah memeriksanya, tetapi panggilan manual ke hook tidak.
 
 ## Mengelola rilis dari MIMS
 
