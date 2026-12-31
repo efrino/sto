@@ -41,6 +41,9 @@ class NotifProvider extends ChangeNotifier {
       int catatan;
       do {
         catatan = _catatan;
+        // Jawaban percobaan sebelumnya sudah basi; bila percobaan ini gagal,
+        // jangan sampai jawaban basi itu yang dipasang.
+        baru = null;
         await _mencatat;
         baru = await _api.daftar(nik);
       } while (catatan != _catatan && nik == _nik);
