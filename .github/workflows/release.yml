@@ -55,7 +55,14 @@ jobs:
             echo "::error::Jalankan dari tag, contoh: gh workflow run release.yml --ref v1.2.0"; exit 1
           fi
           # Release bisa sudah dibuat scripts/release.ps1.
-          if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if ASET=$(gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null); then
+            # Release tanpa APK lengkap tidak bisa diunduh server: jangan lewati build diam-diam.
+            KURANG=$(printf '%s\n' '\.apk$' '\.apkx$' '^version\.json$' | while read -r pola; do
+              printf '%s\n' "$ASET" | grep -Eq "$pola" || echo "$pola"; done)
+            if [ -n "$KURANG" ]; then
+              echo "::error::Release $GITHUB_REF_NAME sudah ada tetapi asetnya tidak lengkap ($(echo $KURANG)). Hapus release-nya (tag tetap), lalu jalankan ulang workflow ini."
+              exit 1
+            fi
             echo "Release $GITHUB_REF_NAME sudah ada, build dilewati."
             echo "exists=true" >> "$GITHUB_OUTPUT"
           fi
@@ -105,13 +112,25 @@ jobs:
           MIN=$CODE
           if printf '%s\n' "$NOTES" | head -1 | grep -qi '\[opsional\]'; then
             NOTES=$(printf '%s\n' "$NOTES" | sed '1s/\[[Oo][Pp][Ss][Ii][Oo][Nn][Aa][Ll]\][[:space:]]*//' | sed -e '/./,$!d')
-            # Batas wajib dari rilis sebelumnya tetap berlaku.
-            MIN=$(curl -sf --max-time 20 "$BASE_URL/version.json" | jq -r '.min_version_code // 1' || true)
-            [[ "$MIN" =~ ^[0-9]+$ ]] || MIN=1
+            # Batas wajib dari rilis sebelumnya tetap berlaku. Bila batas itu tidak
+            # terbaca, rilis dihentikan: menebak 1 akan membuka kunci handheld lama.
+            MIN=$(curl -sf --max-time 20 "$BASE_URL/version.json?t=$(date +%s)" | jq -r '.min_version_code // empty' || true)
+            if ! [[ "$MIN" =~ ^[0-9]+$ ]] || [ "$MIN" -lt 1 ]; then
+              echo "::error::Batas wajib saat ini tidak terbaca dari $BASE_URL/version.json. Rilis opsional dihentikan; coba lagi saat server terjangkau."
+              exit 1
+            fi
+            if [ "$MIN" -gt "$CODE" ]; then
+              echo "::error::Batas wajib di server ($MIN) lebih tinggi dari build ini ($CODE)."
+              exit 1
+            fi
           fi
           echo "min=$MIN" >> "$GITHUB_OUTPUT"
           [ -z "$NOTES" ] && NOTES="Perbaikan dan peningkatan stabilitas aplikasi."
-          { echo "notes<<__END__"; echo "$NOTES"; echo "__END__"; } >> "$GITHUB_OUTPUT"
+          # Pembatas acak: isi catatan (pesan tag) tidak bisa menutup output lebih awal
+          # lalu menyisipkan output lain seperti `file`.
+          DELIM="CATATAN_$(openssl rand -hex 16)"
+          if printf '%s\n' "$NOTES" | grep -qxF "$DELIM"; then echo "::error::Catatan rilis tidak valid"; exit 1; fi
+          { echo "notes<<$DELIM"; printf '%s\n' "$NOTES"; echo "$DELIM"; } >> "$GITHUB_OUTPUT"
           echo "Versi $NAME (build $CODE)"
 
       - uses: actions/setup-java@v5
@@ -200,6 +219,15 @@ jobs:
           HOOK_TOKEN: ${{ secrets.RELEASE_HOOK_TOKEN }}
         run: |
           if [ -z "$HOOK_TOKEN" ]; then echo "::error::Secret RELEASE_HOOK_TOKEN belum diisi"; exit 1; fi
+          # Mengulang tag lama setelah rilis yang lebih baru terpasang akan menurunkan
+          # versi di semua handheld. Server sebaiknya menolak juga (lihat docs/RILIS.md).
+          NAME="${GITHUB_REF_NAME#v}"; IFS=. read -r MA MI PA <<< "$NAME"
+          CODE=$(( 10#$MA * 10000 + 10#$MI * 100 + 10#$PA ))
+          SEKARANG=$(curl -s --max-time 15 "$BASE_URL/version.json?t=$(date +%s)" | jq -r '.version_code // empty' 2>/dev/null || true)
+          if [[ "$SEKARANG" =~ ^[0-9]+$ ]] && [ "$SEKARANG" -gt "$CODE" ]; then
+            echo "::error::Server sudah memakai build $SEKARANG, lebih baru dari $GITHUB_REF_NAME ($CODE). Pendaftaran dibatalkan."
+            exit 1
+          fi
           # Server mengunduh APK dari GitHub; proxy bisa memutus respons lebih dulu,
           # jadi hasil akhirnya dipastikan lewat version.json.
           HTTP=$(curl -sS --max-time 120 -X POST "$HOOK_URL" \

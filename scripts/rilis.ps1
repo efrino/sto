@@ -53,9 +53,10 @@ function Test-Perintah([scriptblock]$Perintah) {
 }
 
 Step 'Pemeriksaan awal'
-$pola = '(?m)^version:[ \t]*(\d+\.\d{1,2}\.\d{1,2})\+\d+'
+$pola = '(?m)^version:[ \t]*(\d+\.\d{1,2}\.\d{1,2})\+(\d+)'
 if ([IO.File]::ReadAllText("$Root/pubspec.yaml") -notmatch $pola) { Fail 'Baris version: di pubspec.yaml tidak dikenali.' }
 $diBerkas = $Matches[1]
+$buildBerkas = [int]$Matches[2]
 # Dihitung dari commit terakhir, bukan dari berkas: mengulang -Naik setelah
 # build gagal tidak boleh menaikkan versi dua kali.
 if (((git show HEAD:pubspec.yaml) -join "`n") -notmatch $pola) { Fail 'Baris version: pada commit terakhir tidak dikenali.' }
@@ -92,6 +93,8 @@ if ($kurang.Count) {
     if ($DryRun) { Write-Host $pesan -ForegroundColor Yellow } else { Fail $pesan }
 }
 
+# Workflow membaca [opsional] di baris pertama catatan sebagai update opsional.
+if (-not $Optional -and ($Notes -split "`n")[0] -match '\[opsional\]') { Fail 'Catatan diawali [opsional]. Pakai -Optional bila memang opsional, atau hapus tanda itu.' }
 $mode = if ($Optional) { 'opsional, boleh ditunda' } else { 'WAJIB - semua handheld terkunci sampai diperbarui' }
 $commit = @(git log --oneline origin/main..HEAD)
 Write-Host "Versi    : $sekarang -> $Version (build $Code)"
@@ -102,7 +105,8 @@ $commit | ForEach-Object { Write-Host "           $_" }
 if ($DryRun) { Write-Host 'DryRun: berhenti di sini, tidak ada yang berubah.' -ForegroundColor Yellow; exit 0 }
 if (-not $Ya -and (Read-Host "Ketik $Tag untuk melanjutkan") -ne $Tag) { Fail 'Dibatalkan.' }
 
-if ($Version -ne $diBerkas) {
+# Nama versi sama tetapi nomor build berbeda tetap ditolak workflow, jadi disamakan juga.
+if ($Version -ne $diBerkas -or $buildBerkas -ne $Code) {
     & "$PSScriptRoot/release.ps1" -SetVersion $Version
     if ($LASTEXITCODE -ne 0) { Fail 'Gagal mengubah pubspec.yaml.' }
 }
